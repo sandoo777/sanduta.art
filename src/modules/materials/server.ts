@@ -1,7 +1,5 @@
-import { MaterialConsumptionType, MaterialUnit, Prisma } from '@prisma/client';
+import { MaterialUnit, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { getMaterialSelectionMeta } from './types';
-import { resolveAllowedUnitsByCategory } from './pricing';
 
 export const MATERIAL_API_TAG = 'API:Materials';
 
@@ -13,12 +11,6 @@ export interface MaterialMutationInput {
   name?: unknown;
   category?: unknown;
   categoryId?: unknown;
-  colorName?: unknown;
-  colorCode?: unknown;
-  thumbnailUrl?: unknown;
-  macroTextureUrl?: unknown;
-  texture?: unknown;
-  consumptionType?: unknown;
   thickness?: unknown;
   density?: unknown;
   purchasePrice?: unknown;
@@ -35,66 +27,43 @@ export interface MaterialMutationInput {
   stock?: unknown;
   minStock?: unknown;
   notes?: unknown;
-  finishType?: unknown;
-  properties?: unknown;
-  packagingLabel?: unknown;
-  packagingQty?: unknown;
-  packagingPrice?: unknown;
   printMethodIds?: unknown;
   compatibleMethods?: unknown;
 }
 
-interface MaterialValidationFieldError {
-  field: string;
-  message: string;
-}
-
 export class MaterialApiValidationError extends Error {
   status: number;
-  errors: MaterialValidationFieldError[];
-  details?: unknown;
 
-  constructor(
-    message: string,
-    status = 400,
-    options?: { errors?: MaterialValidationFieldError[]; details?: unknown }
-  ) {
+  constructor(message: string, status = 400) {
     super(message);
     this.name = 'MaterialApiValidationError';
     this.status = status;
-    this.errors = options?.errors ?? [];
-    this.details = options?.details;
   }
 }
 
 const materialListInclude = {
-  compatibleMethods: {
+  print_methods: {
     select: {
       id: true,
       name: true,
       type: true,
       active: true,
     },
-  },
-  category: true,
-  consumption: {
     orderBy: {
-      createdAt: 'desc' as const,
+      name: 'asc' as const,
     },
   },
+  material_categories: true,
+  consumption: true,
 } satisfies Prisma.MaterialInclude;
 
 const materialDetailInclude = {
-  compatibleMethods: materialListInclude.compatibleMethods,
-  category: true,
+  print_methods: materialListInclude.print_methods,
+  material_categories: true,
   consumption: {
     include: {
       job: {
-        select: {
-          id: true,
-          name: true,
-          status: true,
-          orderId: true,
+        include: {
           order: {
             select: {
               id: true,
@@ -152,6 +121,10 @@ function normalizeIdArray(value: unknown, fieldName: string): string[] {
   return [...new Set(ids)];
 }
 
+function isMaterialCategory(value: unknown): value is MaterialCategoryValue {
+  return typeof value === 'string' && MATERIAL_CATEGORIES.includes(value as MaterialCategoryValue);
+}
+
 function normalizeNonNegativeNumber(
   value: unknown,
   label: string,
@@ -197,107 +170,53 @@ function normalizeUnit(value: unknown, fallback: MaterialUnit): MaterialUnit {
 
 export function normalizeMaterialResponse(material: MaterialListRecord | MaterialDetailRecord) {
   const totalConsumption = material.consumption.reduce((sum, usage) => sum + usage.quantity, 0);
-  const materialProperties =
-    (material.properties as Record<string, string | number | boolean> | null | undefined) ??
-    {};
-  const runtimeProperties = { ...materialProperties } as Record<string, string | number | boolean | null>;
-
-  const rootAliases = material as Record<string, unknown>;
-  if (typeof rootAliases.colorName === 'string') runtimeProperties.colorName = rootAliases.colorName;
-  if (typeof rootAliases.colorCode === 'string') runtimeProperties.colorCode = rootAliases.colorCode;
-  if (typeof rootAliases.thumbnailUrl === 'string') runtimeProperties.thumbnailUrl = rootAliases.thumbnailUrl;
-  if (typeof rootAliases.macroTextureUrl === 'string') runtimeProperties.macroTextureUrl = rootAliases.macroTextureUrl;
-  if (typeof rootAliases.texture === 'string') runtimeProperties.texture = rootAliases.texture;
-
-  const colorName = typeof runtimeProperties.colorName === 'string' ? runtimeProperties.colorName : null;
-  const colorCode = typeof runtimeProperties.colorCode === 'string' ? runtimeProperties.colorCode : null;
-  const thumbnailUrl = typeof runtimeProperties.thumbnailUrl === 'string' ? runtimeProperties.thumbnailUrl : null;
-  const macroTextureUrl = typeof runtimeProperties.macroTextureUrl === 'string' ? runtimeProperties.macroTextureUrl : null;
-  const texture = typeof runtimeProperties.texture === 'string' ? runtimeProperties.texture : null;
-  const selectionMeta = getMaterialSelectionMeta({
-    ...rootAliases,
-    properties: runtimeProperties,
-  } as Record<string, unknown>);
-
-  if (selectionMeta) {
-    runtimeProperties.selectionGroup = selectionMeta.selectionGroup;
-    runtimeProperties.selectionLabel = selectionMeta.selectionLabel;
-    runtimeProperties.selectionValue = selectionMeta.selectionValue;
-    runtimeProperties.isSelectable = selectionMeta.isSelectable;
-  }
-  
-  // Try to derive category type from category name or default to 'other'
-  let categoryType: MaterialCategoryValue = 'other';
-  if (material.category?.name) {
-    const nameLower = material.category.name.toLowerCase();
-    // Try to match known categories
-    if (MATERIAL_CATEGORIES.includes(nameLower as MaterialCategoryValue)) {
-      categoryType = nameLower as MaterialCategoryValue;
-    }
-  }
+  const categoryType = (material.material_categories?.type ?? 'other') as MaterialCategoryValue;
 
   return {
     id: material.id,
     name: material.name,
     categoryId: material.categoryId,
     category: categoryType,
-    categoryInfo: material.category
+    categoryInfo: material.material_categories
       ? {
-          id: material.category.id,
-          name: material.category.name,
-          description: material.category.description,
-          requiresThickness: material.category.requiresThickness,
-          requiresDensity: material.category.requiresDensity,
-          requiresPricePerSqm: material.category.requiresPricePerSqm,
-          requiresPricePerMeter: material.category.requiresPricePerMeter,
-          requiresPricePerUnit: material.category.requiresPricePerUnit,
-          requiresWastePercent: material.category.requiresWastePercent,
-          active: material.category.active,
+          id: material.material_categories.id,
+          name: material.material_categories.name,
+          description: material.material_categories.description,
+          requiresThickness: material.material_categories.requiresThickness,
+          requiresDensity: material.material_categories.requiresDensity,
+          requiresPricePerSqm: material.material_categories.requiresPricePerSqm,
+          requiresPricePerMeter: material.material_categories.requiresPricePerMeter,
+          requiresPricePerUnit: material.material_categories.requiresPricePerUnit,
+          requiresWastePercent: material.material_categories.requiresWastePercent,
+          active: material.material_categories.active,
         }
       : null,
-    consumptionType: material.consumptionType,
     thickness: material.thickness,
     density: material.density,
     purchasePrice: material.purchasePrice ? Number(material.purchasePrice) : null,
     salePrice: material.salePrice ? Number(material.salePrice) : null,
     salePriceMode: material.salePriceMode === 'percent' ? 'percent' : 'amount',
     salePricePercent: material.salePricePercent,
-    // Legacy aliases kept for old list/detail consumers.
-    pricePerSqm: material.unit === MaterialUnit.m2 ? (material.salePrice ? Number(material.salePrice) : null) : null,
-    pricePerMeter: material.unit === MaterialUnit.meter ? (material.salePrice ? Number(material.salePrice) : null) : null,
-    pricePerUnit: [MaterialUnit.unit, MaterialUnit.pcs, MaterialUnit.ml, MaterialUnit.liter, MaterialUnit.gram, MaterialUnit.kg]
-      .includes(material.unit)
-      ? (material.salePrice ? Number(material.salePrice) : null)
-      : null,
+    // Legacy aliases kept for backward compatibility with old forms/components.
+    pricePerSqm: material.salePrice ? Number(material.salePrice) : null,
+    pricePerMeter: material.salePrice ? Number(material.salePrice) : null,
+    pricePerUnit: material.salePrice ? Number(material.salePrice) : null,
+    costPerUnit: material.salePrice ? Number(material.salePrice) : 0,
     wastePercent: material.wastePercent,
     active: material.active,
-    printMethods: material.compatibleMethods.map((method) => ({
+    printMethods: material.print_methods.map((method) => ({
       id: method.id,
       name: method.name,
       type: method.type,
       active: method.active,
     })),
-    printMethodIds: material.compatibleMethods.map((method) => method.id),
-    compatibleMethods: material.compatibleMethods.map((method) => method.id),
+    printMethodIds: material.print_methods.map((method) => method.id),
+    compatibleMethods: material.print_methods.map((method) => method.id),
     sku: material.sku,
     unit: material.unit,
     stock: material.stock,
     minStock: material.minStock,
     notes: material.notes,
-    finishType: (material.finishType as 'mat' | 'lucios' | 'satin' | 'soft-touch' | null) ?? null,
-    colorName,
-    colorCode,
-    thumbnailUrl,
-    macroTextureUrl,
-    texture,
-    selectionGroup: selectionMeta?.selectionGroup ?? null,
-    selectionLabel: selectionMeta?.selectionLabel ?? null,
-    selectionValue: selectionMeta?.selectionValue ?? null,
-    isSelectable: selectionMeta ? selectionMeta.isSelectable : false,
-    packagingLabel: material.packagingLabel ?? null,
-    packagingQty: material.packagingQty ?? null,
-    packagingPrice: material.packagingPrice ? Number(material.packagingPrice) : null,
-    properties: Object.keys(runtimeProperties).length > 0 ? runtimeProperties : null,
     createdAt: material.createdAt,
     updatedAt: material.updatedAt,
     lowStock: material.stock < material.minStock,
@@ -327,7 +246,7 @@ export async function getCompatibleMaterials(filters: {
     active: true,
     ...(printMethodId
       ? {
-          compatibleMethods: { some: { id: printMethodId } },
+          print_methods: { some: { id: printMethodId } },
         }
       : {}),
   };
@@ -350,57 +269,6 @@ export async function getMaterialById(id: string) {
   });
 
   return material ? normalizeMaterialResponse(material) : null;
-}
-
-export async function getNextMaterialSku(categoryId: string) {
-  const normalizedCategoryId = categoryId.trim();
-  if (!normalizedCategoryId) {
-    throw new MaterialApiValidationError('Categoria materialului este obligatorie');
-  }
-
-  const category = await prisma.materialCategory.findUnique({
-    where: { id: normalizedCategoryId },
-    select: { name: true },
-  });
-
-  if (!category) {
-    throw new MaterialApiValidationError('Categoria selectată nu există', 404);
-  }
-
-  const cleaned = category.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-  const prefix = (cleaned.slice(0, 3) || 'MAT').padEnd(3, 'X');
-
-  const existingSkus = await prisma.material.findMany({
-    where: {
-      categoryId: normalizedCategoryId,
-      sku: {
-        startsWith: `${prefix}-`,
-      },
-    },
-    select: { sku: true },
-  });
-
-  let maxSuffix = 0;
-  const suffixPattern = new RegExp(`^${prefix}-(\\d+)$`);
-
-  for (const row of existingSkus) {
-    const value = row.sku?.trim();
-    if (!value) continue;
-
-    const match = value.match(suffixPattern);
-    if (!match) continue;
-
-    const parsed = Number.parseInt(match[1] ?? '0', 10);
-    if (Number.isFinite(parsed) && parsed > maxSuffix) {
-      maxSuffix = parsed;
-    }
-  }
-
-  const nextNumber = maxSuffix + 1;
-
-  return {
-    sku: `${prefix}-${String(nextNumber).padStart(4, '0')}`,
-  };
 }
 
 async function validatePrintMethods(printMethodIds: string[]) {
@@ -437,13 +305,28 @@ async function resolveCategoryId(payload: MaterialMutationInput, existingCategor
     return explicitCategoryId;
   }
 
+  if (isMaterialCategory(payload.category)) {
+    const byType = await prisma.material_categories.findFirst({
+      where: {
+        type: payload.category,
+        active: true,
+      },
+      select: { id: true },
+      orderBy: { name: 'asc' },
+    });
+
+    if (byType) {
+      return byType.id;
+    }
+  }
+
   if (existingCategoryId) {
     return existingCategoryId;
   }
 
-  const fallback = await prisma.materialCategory.findFirst({
+  const fallback = await prisma.material_categories.findFirst({
     where: {
-      active: true,
+      OR: [{ type: 'other' }, { active: true }],
     },
     select: { id: true },
     orderBy: { name: 'asc' },
@@ -474,11 +357,10 @@ async function buildMaterialMutationData(
         wastePercent: true;
         active: true;
         unit: true;
-        consumptionType: true;
         stock: true;
         minStock: true;
         notes: true;
-        compatibleMethods: { select: { id: true } };
+        print_methods: { select: { id: true } };
       };
     }>;
     replaceRelations?: boolean;
@@ -492,37 +374,12 @@ async function buildMaterialMutationData(
   }
 
   const categoryIdValue = await resolveCategoryId(payload, existing?.categoryId);
-  const category = await prisma.materialCategory.findUnique({
-    where: { id: categoryIdValue },
-    select: {
-      id: true,
-      requiresPricePerSqm: true,
-      requiresPricePerMeter: true,
-      requiresPricePerUnit: true,
-    },
-  });
-  if (!category) {
+  const categoryExists = await prisma.material_categories.findUnique({ where: { id: categoryIdValue }, select: { id: true } });
+  if (!categoryExists) {
     throw new MaterialApiValidationError('Categoria selectată nu există');
   }
 
-  const consumptionTypeValue = payload.consumptionType ?? existing?.consumptionType ?? MaterialConsumptionType.AREA_BASED;
-  if (consumptionTypeValue !== MaterialConsumptionType.AREA_BASED && consumptionTypeValue !== MaterialConsumptionType.DIRECT) {
-    throw new MaterialApiValidationError('Tipul de consum este invalid');
-  }
-
   const unitValue = normalizeUnit(payload.unit, existing?.unit ?? MaterialUnit.pcs);
-  const allowedUnits = resolveAllowedUnitsByCategory(
-    {
-      requiresPricePerSqm: category.requiresPricePerSqm,
-      requiresPricePerMeter: category.requiresPricePerMeter,
-      requiresPricePerUnit: category.requiresPricePerUnit,
-    },
-    consumptionTypeValue
-  );
-
-  if (!allowedUnits.includes(unitValue)) {
-    throw new MaterialApiValidationError(`Unitatea ${unitValue} nu este permisă pentru categoria selectată`);
-  }
 
   const stockValue = normalizeNonNegativeNumber(payload.stock, 'Stock', {
     defaultValue: existing?.stock ?? 0,
@@ -590,7 +447,7 @@ async function buildMaterialMutationData(
 
   const incomingMethodIds = payload.printMethodIds ?? payload.compatibleMethods;
   const printMethodIds = incomingMethodIds === undefined
-    ? existing?.compatibleMethods.map((method) => method.id) ?? []
+    ? existing?.print_methods.map((method) => method.id) ?? []
     : normalizeIdArray(incomingMethodIds, 'printMethodIds');
 
   await validatePrintMethods(printMethodIds);
@@ -609,72 +466,24 @@ async function buildMaterialMutationData(
       : existing?.notes ?? null;
   const active = toBoolean(payload.active, existing?.active ?? true);
 
-  // Packaging fields
-  const packagingLabel = typeof payload.packagingLabel === 'string'
-    ? payload.packagingLabel.trim() || null
-    : existing?.packagingLabel ?? null;
-  const finishType = typeof payload.finishType === 'string'
-    ? payload.finishType.trim() || null
-    : payload.finishType === null
-      ? null
-      : (existing?.finishType ?? null);
-  const selectionGroup = typeof payload.selectionGroup === 'string' ? payload.selectionGroup.trim() || null : null;
-  const selectionLabel = typeof payload.selectionLabel === 'string' ? payload.selectionLabel.trim() || null : null;
-  const selectionValue = typeof payload.selectionValue === 'string' ? payload.selectionValue.trim() || null : null;
-  const existingSelectableValue =
-    typeof (existing?.properties as Record<string, unknown> | null)?.isSelectable === 'boolean'
-      ? Boolean((existing?.properties as Record<string, unknown>).isSelectable)
-      : true;
-  const isSelectable = payload.isSelectable === undefined ? existingSelectableValue : Boolean(payload.isSelectable);
-
-  const existingProperties = (existing?.properties as Record<string, string | number | boolean | null> | null) ?? {};
-  const nextProperties = { ...existingProperties };
-
-  if (payload.properties !== undefined && payload.properties !== null && typeof payload.properties === 'object' && !Array.isArray(payload.properties)) {
-    Object.assign(nextProperties, payload.properties as Record<string, string | number | boolean | null>);
-  }
-
-  const assignProperty = (key: string, value: unknown) => {
-    if (value === undefined) return;
-    nextProperties[key] = value === null || value === '' ? null : String(value);
-  };
-
-  assignProperty('colorName', payload.colorName);
-  assignProperty('colorCode', payload.colorCode);
-  assignProperty('thumbnailUrl', payload.thumbnailUrl);
-  assignProperty('macroTextureUrl', payload.macroTextureUrl);
-  assignProperty('texture', payload.texture);
-  assignProperty('selectionGroup', selectionGroup);
-  assignProperty('selectionLabel', selectionLabel);
-  assignProperty('selectionValue', selectionValue);
-  assignProperty('isSelectable', isSelectable);
-
-  let properties: Record<string, string | number | boolean> | null = Object.keys(nextProperties).length > 0 ? (nextProperties as Record<string, string | number | boolean>) : null;
-  const packagingQty = toOptionalNumber(payload.packagingQty) ?? (existing?.packagingQty ?? null);
-  const rawPackagingPrice = payload.packagingPrice !== undefined
-    ? toOptionalNumber(payload.packagingPrice)
-    : existing?.packagingPrice ? Number(existing.packagingPrice) : null;
-  const packagingPrice = (rawPackagingPrice !== undefined ? rawPackagingPrice : null) as number | null;
-
   const relationEnvelope = options.replaceRelations
     ? {
-        compatibleMethods: {
+        print_methods: {
           set: [],
           connect: printMethodIds.map((id) => ({ id })),
         },
       }
     : {
-        compatibleMethods: {
+        print_methods: {
           connect: printMethodIds.map((id) => ({ id })),
         },
       };
 
   return {
     name: nameValue.trim(),
-    category: {
+    material_categories: {
       connect: { id: categoryIdValue },
     },
-    consumptionType: consumptionTypeValue,
     thickness: thicknessValue,
     density: densityValue,
     purchasePrice: purchasePriceValue !== null ? new Prisma.Decimal(purchasePriceValue) : null,
@@ -688,12 +497,155 @@ async function buildMaterialMutationData(
     stock: stockValue,
     minStock: minStockValue,
     notes,
-    finishType,
-    packagingLabel,
-    packagingQty: packagingQty !== null && packagingQty !== undefined ? packagingQty : null,
-    packagingPrice: packagingPrice !== null ? new Prisma.Decimal(packagingPrice) : null,
-    properties: properties ?? undefined,
     ...relationEnvelope,
+  };
+}
+
+type MaterialPreviewValidationError = {
+  field: string;
+  message: string;
+};
+
+function toPreviewNumber(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizePreviewUnit(value: unknown): string {
+  if (typeof value !== 'string') {
+    return 'mm';
+  }
+
+  const trimmed = value.trim();
+  if (!trimmed) return 'mm';
+
+  const normalized = trimmed.toLowerCase();
+  if (normalized === 'sqm' || normalized === 'm2') return 'm2';
+  if (normalized === 'ml') return 'mL';
+  if (normalized === 'l' || normalized === 'liter' || normalized === 'litre') return 'L';
+  if (normalized === 'pcs' || normalized === 'piece' || normalized === 'pieces') return 'buc';
+  if (normalized === 'm') return 'm';
+  return trimmed;
+}
+
+export function previewMaterial(input: Record<string, unknown>) {
+  const errors: MaterialPreviewValidationError[] = [];
+  const materialType = typeof input.materialType === 'string' ? input.materialType.trim().toUpperCase() : '';
+  const unit = normalizePreviewUnit(input.unit);
+  const widthMm = toPreviewNumber(input.width_mm);
+  const heightMm = toPreviewNumber(input.height_mm);
+  const lengthMm = toPreviewNumber(input.length_mm);
+  const consumptionRate = toPreviewNumber(input.consumptionRate);
+
+  const validUnits = new Set(['mm', 'm', 'm2', 'mL', 'L', 'g', 'kg', 'buc', 'pcs']);
+  if (unit && !validUnits.has(unit)) {
+    errors.push({ field: 'unit', message: 'Unitatea de măsură este invalidă' });
+  }
+
+  if (materialType === 'SUPORT_FOI' || materialType === 'COALA') {
+    if (widthMm === null || widthMm <= 0) {
+      errors.push({ field: 'width_mm', message: 'Lățimea este obligatorie și trebuie să fie pozitivă' });
+    }
+    if (heightMm === null || heightMm <= 0) {
+      errors.push({ field: 'height_mm', message: 'Înălțimea este obligatorie și trebuie să fie pozitivă' });
+    }
+
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
+
+    const areaM2 = (widthMm! * heightMm!) / 1_000_000;
+    const preview: Record<string, unknown> = {
+      area_m2: Number(areaM2.toFixed(5)),
+      autoName: `${Math.round(widthMm!)}x${Math.round(heightMm!)} mm`,
+    };
+
+    const rate = consumptionRate ?? 0;
+    const liters = rate > 0 ? (areaM2 * rate) / 1000 : 0;
+    preview.estimated_consumption = {
+      value: Number(liters.toFixed(4)),
+      unit: 'L',
+    };
+
+    return { ok: true, preview };
+  }
+
+  if (materialType === 'SUPORT_ROLA') {
+    if (widthMm === null || widthMm <= 0) {
+      errors.push({ field: 'width_mm', message: 'Lățimea rolei este obligatorie și trebuie să fie pozitivă' });
+    }
+
+    if (lengthMm === null && toPreviewNumber(input.quantity) === null) {
+      errors.push({ field: 'length_mm', message: 'Lungimea sau cantitatea este obligatorie' });
+    }
+
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
+
+    const effectiveLengthMm = lengthMm ?? (toPreviewNumber(input.quantity) ?? 0) * 1000;
+    const preview: Record<string, unknown> = {
+      autoName: `${Math.round(widthMm!)} mm`,
+      length_m: Number((effectiveLengthMm / 1000).toFixed(5)),
+    };
+
+    if (widthMm! > 0) {
+      preview.area_m2 = Number(((widthMm! / 1000) * (effectiveLengthMm / 1000)).toFixed(5));
+    }
+
+    return { ok: true, preview };
+  }
+
+  if (materialType === 'CERNEALA') {
+    if (widthMm === null || widthMm <= 0) {
+      errors.push({ field: 'width_mm', message: 'Lățimea este obligatorie și trebuie să fie pozitivă' });
+    }
+    if (heightMm === null || heightMm <= 0) {
+      errors.push({ field: 'height_mm', message: 'Înălțimea este obligatorie și trebuie să fie pozitivă' });
+    }
+    if (consumptionRate === null || consumptionRate < 0) {
+      errors.push({ field: 'consumptionRate', message: 'Rata de consum este obligatorie și trebuie să fie validă' });
+    }
+
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
+
+    const areaM2 = (widthMm! * heightMm!) / 1_000_000;
+    const liters = (areaM2 * (consumptionRate ?? 0)) / 1000;
+    return {
+      ok: true,
+      preview: {
+        area_m2: Number(areaM2.toFixed(5)),
+        estimated_consumption: {
+          value: Number(liters.toFixed(4)),
+          unit: 'L',
+        },
+        autoName: `${Math.round(widthMm!)}x${Math.round(heightMm!)} mm`,
+      },
+    };
+  }
+
+  if (materialType === 'SUPORT_M2' || materialType === 'CONSUMABIL') {
+    return {
+      ok: true,
+      preview: {
+        area_m2: widthMm !== null && heightMm !== null && widthMm > 0 && heightMm > 0 ? Number(((widthMm * heightMm) / 1_000_000).toFixed(5)) : null,
+        autoName: widthMm !== null && widthMm > 0 ? `${Math.round(widthMm)} mm` : null,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    preview: {
+      area_m2: widthMm !== null && heightMm !== null && widthMm > 0 && heightMm > 0 ? Number(((widthMm * heightMm) / 1_000_000).toFixed(5)) : null,
+      autoName: null,
+    },
   };
 }
 
@@ -725,12 +677,10 @@ export async function updateMaterial(id: string, payload: MaterialMutationInput)
       wastePercent: true,
       active: true,
       unit: true,
-      consumptionType: true,
       stock: true,
       minStock: true,
       notes: true,
-      properties: true,
-      compatibleMethods: {
+      print_methods: {
         select: {
           id: true,
         },
@@ -759,242 +709,19 @@ export async function updateMaterial(id: string, payload: MaterialMutationInput)
 export async function deleteMaterial(id: string) {
   const material = await prisma.material.findUnique({
     where: { id },
-    select: { id: true, name: true },
+    select: { id: true },
   });
 
   if (!material) {
     throw new MaterialApiValidationError('Materialul nu a fost găsit', 404);
   }
 
-  const [
-    consumptionCount,
-    productionJobsCount,
-    equipmentConsumablesCount,
-    machineCompatibilityCount,
-    productMaterialsCount,
-    defaultProductsCount,
-    printMethodConsumablesCount,
-    printMethodLegacyCount,
-    finishingCompatibilityCount,
-    attributeOptionsCount,
-    compatibleMethodsCount,
-    usedInJobs,
-    usedInMachines,
-    usedInMachineCompatibilities,
-    usedInProducts,
-    usedInDefaultProducts,
-    usedInPrintMethodConsumables,
-    usedInLegacyPrintMethods,
-    usedInFinishingOperations,
-    usedInCompatibleMethods,
-  ] = await prisma.$transaction([
-    prisma.materialUsage.count({ where: { materialId: id } }),
-    prisma.productionJob.count({ where: { materialId: id } }),
-    prisma.equipmentConsumable.count({ where: { materialId: id } }),
-    prisma.machine.count({ where: { compatibleMaterialIds: { has: id } } }),
-    prisma.productMaterial.count({ where: { materialId: id } }),
-    prisma.product.count({ where: { materialId: id } }),
-    prisma.printMethodConsumable.count({ where: { materialId: id } }),
-    prisma.printMethod.count({ where: { materialIds: { has: id } } }),
-    prisma.finishingOperation.count({ where: { compatibleMaterialIds: { has: id } } }),
-    prisma.productAttributeOption.count({ where: { materialId: id } }),
-    prisma.printMethod.count({ where: { compatibleMaterials: { some: { id } } } }),
-    prisma.materialUsage.findMany({
-      where: { materialId: id },
-      select: { job: { select: { name: true } } },
-      take: 3,
-      orderBy: { createdAt: 'desc' },
-    }),
-    prisma.equipmentConsumable.findMany({
-      where: { materialId: id },
-      select: { machine: { select: { name: true } } },
-      take: 3,
-    }),
-    prisma.machine.findMany({
-      where: { compatibleMaterialIds: { has: id } },
-      select: { name: true },
-      take: 3,
-    }),
-    prisma.productMaterial.findMany({
-      where: { materialId: id },
-      select: { product: { select: { name: true } } },
-      take: 3,
-    }),
-    prisma.product.findMany({
-      where: { materialId: id },
-      select: { name: true },
-      take: 3,
-    }),
-    prisma.printMethodConsumable.findMany({
-      where: { materialId: id },
-      select: { printMethod: { select: { name: true } } },
-      take: 3,
-    }),
-    prisma.printMethod.findMany({
-      where: { materialIds: { has: id } },
-      select: { name: true },
-      take: 3,
-    }),
-    prisma.finishingOperation.findMany({
-      where: { compatibleMaterialIds: { has: id } },
-      select: { name: true },
-      take: 3,
-    }),
-    prisma.printMethod.findMany({
-      where: { compatibleMaterials: { some: { id } } },
-      select: { name: true },
-      take: 3,
-    }),
-  ]);
+  const consumptionCount = await prisma.materialUsage.count({
+    where: { materialId: id },
+  });
 
-  // Some environments still store digital toner bindings in machines.tonerConsumables (JSON).
-  // We check this explicitly so a material cannot be deleted while used as toner.
-  const tonerColumnExistsRows = await prisma.$queryRaw<Array<{ exists: boolean }>>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM information_schema.columns
-      WHERE table_schema = 'public'
-        AND table_name = 'machines'
-        AND column_name = 'tonerConsumables'
-    ) AS "exists"
-  `;
-
-  let machineTonerJsonCount = 0;
-  let usedInMachineTonerJson: string[] = [];
-
-  if (tonerColumnExistsRows[0]?.exists) {
-    const tonerCountRows = await prisma.$queryRaw<Array<{ count: number }>>`
-      SELECT COUNT(*)::int AS count
-      FROM public.machines m
-      WHERE m."tonerConsumables" IS NOT NULL
-        AND EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(COALESCE(m."tonerConsumables"::jsonb, '[]'::jsonb)) elem
-          WHERE elem->>'materialId' = ${id}
-             OR lower(COALESCE(elem->>'materialName', '')) = lower(${material.name})
-             OR lower(COALESCE(elem->>'type', '')) = lower(${material.name})
-        )
-    `;
-
-    machineTonerJsonCount = Number(tonerCountRows[0]?.count ?? 0);
-
-    if (machineTonerJsonCount > 0) {
-      const tonerExampleRows = await prisma.$queryRaw<Array<{ name: string }>>`
-        SELECT m.name
-        FROM public.machines m
-        WHERE m."tonerConsumables" IS NOT NULL
-          AND EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(COALESCE(m."tonerConsumables"::jsonb, '[]'::jsonb)) elem
-            WHERE elem->>'materialId' = ${id}
-               OR lower(COALESCE(elem->>'materialName', '')) = lower(${material.name})
-               OR lower(COALESCE(elem->>'type', '')) = lower(${material.name})
-          )
-        ORDER BY m.name ASC
-        LIMIT 3
-      `;
-
-      usedInMachineTonerJson = tonerExampleRows.map((row) => row.name).filter(Boolean);
-    }
-  }
-
-  const usageEntries = [
-    {
-      key: 'materialUsage',
-      label: 'istoric de consum',
-      count: consumptionCount,
-      examples: usedInJobs.map((row) => row.job?.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'productionJobs',
-      label: 'joburi de producție',
-      count: productionJobsCount,
-      examples: usedInJobs.map((row) => row.job?.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'equipmentConsumables',
-      label: 'consumabile de echipamente',
-      count: equipmentConsumablesCount,
-      examples: usedInMachines.map((row) => row.machine?.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'machineCompatibility',
-      label: 'materiale compatibile pe echipamente',
-      count: machineCompatibilityCount,
-      examples: usedInMachineCompatibilities.map((row) => row.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'machineTonerJson',
-      label: 'toner setat pe echipamente',
-      count: machineTonerJsonCount,
-      examples: usedInMachineTonerJson,
-    },
-    {
-      key: 'productMaterials',
-      label: 'materiale mapate la produse',
-      count: productMaterialsCount,
-      examples: usedInProducts.map((row) => row.product?.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'defaultProducts',
-      label: 'produse cu material implicit',
-      count: defaultProductsCount,
-      examples: usedInDefaultProducts.map((row) => row.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'printMethodConsumables',
-      label: 'consumabile pe metode de tipărire',
-      count: printMethodConsumablesCount,
-      examples: usedInPrintMethodConsumables
-        .map((row) => row.printMethod?.name)
-        .filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'printMethodLegacy',
-      label: 'metode de tipărire (legacy materialIds)',
-      count: printMethodLegacyCount,
-      examples: usedInLegacyPrintMethods.map((row) => row.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'finishingCompatibility',
-      label: 'operațiuni de finisare compatibile',
-      count: finishingCompatibilityCount,
-      examples: usedInFinishingOperations.map((row) => row.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'compatibleMethods',
-      label: 'metode de tipărire compatibile',
-      count: compatibleMethodsCount,
-      examples: usedInCompatibleMethods.map((row) => row.name).filter((name): name is string => Boolean(name)),
-    },
-    {
-      key: 'attributeOptions',
-      label: 'opțiuni de configurator',
-      count: attributeOptionsCount,
-      examples: [],
-    },
-  ].filter((entry) => entry.count > 0);
-
-  if (usageEntries.length > 0) {
-    const usageSummary = usageEntries
-      .map((entry) => {
-        const examples = entry.examples.slice(0, 2);
-        const suffix = examples.length > 0 ? ` (${examples.join(', ')})` : '';
-        return `- ${entry.label}: ${entry.count}${suffix}`;
-      })
-      .join('\n');
-
-    throw new MaterialApiValidationError(
-      `Materialul "${material.name}" nu poate fi șters deoarece este folosit în alte module.\n${usageSummary}`,
-      409,
-      {
-        details: {
-          materialId: material.id,
-          materialName: material.name,
-          usages: usageEntries,
-        },
-      }
-    );
+  if (consumptionCount > 0) {
+    throw new MaterialApiValidationError('Nu se poate șterge materialul deoarece are consum asociat', 400);
   }
 
   await prisma.material.delete({
