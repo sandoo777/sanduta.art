@@ -1,6 +1,7 @@
 'use client';
 
 import { useCurrentUser } from "@/modules/auth/useCurrentUser";
+import Link from 'next/link';
 
 export default function OperatorDashboardPage() {
   const { user, loading } = useCurrentUser();
@@ -28,6 +29,19 @@ export default function OperatorDashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="bg-white rounded-lg shadow p-6 border border-green-100">
+          <h3 className="text-lg font-semibold mb-2">Offline Quick Orders</h3>
+          <p className="text-gray-600 text-sm mb-4">
+            Creeaza rapid comenzi pentru clienti walk-in, telefon si email, cu pret calculat pe server.
+          </p>
+          <Link
+            href="/operator/orders/new"
+            className="inline-flex rounded-md bg-green-600 px-3 py-2 text-sm font-medium text-white hover:bg-green-700"
+          >
+            Deschide fluxul offline
+          </Link>
+        </div>
+
         <div className="bg-white rounded-lg shadow p-6">
           <h3 className="text-lg font-semibold mb-2">Production Queue</h3>
           <p className="text-gray-600 text-sm mb-4">
