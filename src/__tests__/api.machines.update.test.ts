@@ -19,6 +19,7 @@ vi.mock('@/lib/prisma', () => ({
     },
     printMethod: {
       count: vi.fn(),
+      findMany: vi.fn(),
     },
     machine: {
       update: vi.fn(),
@@ -64,6 +65,7 @@ describe('PATCH /api/admin/machines/[id]', () => {
     vi.mocked(prisma.material.findMany).mockResolvedValue([
       { id: 'material-1', name: 'PVC', unit: 'm2' },
     ] as never);
+    vi.mocked(prisma.printMethod.findMany).mockResolvedValue([] as never);
 
     const req = new NextRequest('http://localhost/api/admin/machines/machine-1', {
       method: 'PATCH',
@@ -116,6 +118,9 @@ describe('PATCH /api/admin/machines/[id]', () => {
     } as never);
     vi.mocked(prisma.machineMaintenanceRecord.findMany).mockResolvedValue([]);
     vi.mocked(prisma.material.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.printMethod.findMany).mockResolvedValue([
+      { id: 'print-method-1', name: 'UV', type: 'UV' },
+    ] as never);
 
     const req = new NextRequest('http://localhost/api/admin/machines/machine-2', {
       method: 'PATCH',

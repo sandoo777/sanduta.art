@@ -13,6 +13,7 @@ import { MACHINE_TYPES, MACHINE_STATUS_CONFIG } from '@/modules/machines/types';
 export default function MachinesPage() {
   const {
     getMachines,
+    getMachineById,
     createMachine,
     updateMachine,
     deleteMachine,
@@ -116,8 +117,15 @@ export default function MachinesPage() {
     await loadMachines();
   };
 
-  const handleEdit = (machine: Machine) => {
-    setEditingMachine(machine);
+  const handleEdit = async (machine: Machine) => {
+    try {
+      const detailedMachine = await getMachineById(machine.id);
+      setEditingMachine(detailedMachine);
+    } catch {
+      // Keep edit usable even if details fetch fails.
+      setEditingMachine(machine);
+    }
+
     setShowForm(true);
   };
 

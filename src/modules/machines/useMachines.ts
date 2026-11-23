@@ -33,38 +33,104 @@ export function filterMachines(
   return filtered;
 }
 
+function extractApiErrorMessage(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+
+  const record = payload as Record<string, unknown>;
+  if (typeof record.error === 'string' && record.error.trim()) {
+    return record.error.trim();
+  }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    return record.message.trim();
+  }
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    const first = record.errors[0];
+    if (first && typeof first === 'object') {
+      const message = (first as { message?: unknown }).message;
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim();
+      }
+    }
+  }
+  return null;
+}
+
 export function useMachines() {
   const [loading, setLoading] = useState(false);
 
-  const parseApiError = async (response: Response, fallbackMessage: string): Promise<string> => {
-    try {
-      const payload: unknown = await response.json();
-      if (payload && typeof payload === 'object') {
-        const err = (payload as { error?: unknown }).error;
-        if (typeof err === 'string' && err.trim()) return err;
-        if (Array.isArray(err)) {
-          const asText = err.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('; ');
-          if (asText.trim()) return asText;
-        }
-      }
-    } catch {
-      // Ignore JSON parse failures and use fallback message below.
+  const redirectForAuthFailure = useCallback((status: number) => {
+    if (typeof window === 'undefined') return;
+
+    if (status === 403) {
+      window.location.assign('/unauthorized');
+      return;
     }
-    return `${fallbackMessage} (HTTP ${response.status})`;
-  };
+
+    window.location.assign('/login');
+  }, []);
 
   const getMachines = useCallback(async (): Promise<Machine[]> => {
     try {
       const response = await fetch('/api/admin/machines', {
         credentials: 'include',
       });
-      if (!response.ok) throw new Error('Failed to fetch machines');
+
+      if (response.status === 401 || response.status === 403) {
+        redirectForAuthFailure(response.status);
+        return [];
+      }
+
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        const message = extractApiErrorMessage(payload) ?? 'Failed to fetch machines';
+        throw new Error(message);
+      }
+
       return await response.json();
     } catch (err) {
-      toast.error('Eroare la încărcarea echipamentelor');
+      const message = err instanceof Error ? err.message : 'Eroare la încărcarea echipamentelor';
+      const isAuthError = /unauthorized|forbidden/i.test(message);
+
+      if (isAuthError) {
+        redirectForAuthFailure(/forbidden/i.test(message) ? 403 : 401);
+        return [];
+      }
+
+      toast.error(message);
       throw err;
     }
-  }, []);
+  }, [redirectForAuthFailure]);
+
+  const getMachineById = useCallback(async (id: string): Promise<Machine> => {
+    try {
+      const response = await fetch(`/api/admin/machines/${id}`, {
+        credentials: 'include',
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        redirectForAuthFailure(response.status);
+        throw new Error('Unauthorized');
+      }
+
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        const message = extractApiErrorMessage(payload) ?? 'Failed to fetch machine details';
+        throw new Error(message);
+      }
+
+      return await response.json();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Eroare la încărcarea detaliilor echipamentului';
+      const isAuthError = /unauthorized|forbidden/i.test(message);
+
+      if (isAuthError) {
+        throw err;
+      }
+
+      toast.error(message);
+      throw err;
+    }
+  }, [redirectForAuthFailure]);
 
   const createMachine = useCallback(async (data: CreateMachineInput): Promise<Machine> => {
     setLoading(true);
@@ -76,7 +142,9 @@ export function useMachines() {
         credentials: 'include',
       });
       if (!response.ok) {
-        throw new Error(await parseApiError(response, 'Nu s-a putut crea echipamentul'));
+        const payload = await response.json().catch(() => null);
+        const message = extractApiErrorMessage(payload) ?? 'Failed to create machine';
+        throw new Error(message);
       }
       const machine = await response.json();
       toast.success('Echipament creat cu succes!');
@@ -92,24 +160,21 @@ export function useMachines() {
   const updateMachine = useCallback(async (id: string, data: UpdateMachineInput): Promise<Machine> => {
     setLoading(true);
     try {
-      console.log('USE_MACHINES_UPDATE_REQUEST_START', { id });
       const response = await fetch(`/api/admin/machines/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
         credentials: 'include',
       });
-      console.log('USE_MACHINES_UPDATE_RESPONSE', { id, status: response.status, ok: response.ok });
       if (!response.ok) {
-        throw new Error(await parseApiError(response, 'Nu s-a putut actualiza echipamentul'));
+        const payload = await response.json().catch(() => null);
+        const message = extractApiErrorMessage(payload) ?? 'Failed to update machine';
+        throw new Error(message);
       }
       const machine = await response.json();
-      console.log('USE_MACHINES_UPDATE_JSON_PARSED', { id: machine?.id, name: machine?.name });
       toast.success('Echipament actualizat cu succes!');
-      console.log('USE_MACHINES_UPDATE_RESOLVE', { id: machine?.id });
       return machine;
     } catch (err) {
-      console.error('USE_MACHINES_UPDATE_ERROR', err);
       toast.error(err instanceof Error ? err.message : 'Eroare la actualizare');
       throw err;
     } finally {
@@ -125,7 +190,9 @@ export function useMachines() {
         credentials: 'include',
       });
       if (!response.ok) {
-        throw new Error(await parseApiError(response, 'Nu s-a putut șterge echipamentul'));
+        const payload = await response.json().catch(() => null);
+        const message = extractApiErrorMessage(payload) ?? 'Failed to delete machine';
+        throw new Error(message);
       }
       toast.success('Echipament șters cu succes!');
     } catch (err) {
@@ -136,5 +203,5 @@ export function useMachines() {
     }
   }, []);
 
-  return { loading, getMachines, createMachine, updateMachine, deleteMachine };
+  return { loading, getMachines, getMachineById, createMachine, updateMachine, deleteMachine };
 }

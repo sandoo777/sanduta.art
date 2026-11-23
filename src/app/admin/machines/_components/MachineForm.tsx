@@ -1,74 +1,106 @@
 ﻿'use client';
 
-import { Info, X, Plus, Pencil, Trash2 } from 'lucide-react';
-import { memo, useEffect, useMemo, useState } from 'react';
-import { FormProvider, useForm, useWatch } from 'react-hook-form';
+import { useEffect, useMemo, useState } from 'react';
+import { Info, X } from 'lucide-react';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { MaterialCompatibilitySelector } from '../../finishing/_components/MaterialCompatibilitySelector';
 import { PrintMethodCompatibilitySelector } from '../../finishing/_components/PrintMethodCompatibilitySelector';
-import type { Machine, MachineMaintenanceRecord } from '@/modules/machines/types';
-import { MACHINE_TYPES, MACHINE_STATUS_CONFIG, EQUIPMENT_TYPE_CONFIG, normalizeEquipmentType } from '@/modules/machines/types';
-import { machineFormSchema, type MachineFormData } from '@/lib/validations/admin';
+import { EquipmentConsumables } from './EquipmentConsumables';
+import type { Machine } from '@/modules/machines/types';
+import { MACHINE_TYPES, MACHINE_STATUS_CONFIG, EQUIPMENT_TYPE_CONFIG } from '@/modules/machines/types';
+import { machineFormSchema, type MachineFormInput, type MachineFormData } from '@/lib/validations/admin';
+import { useSettings } from '@/modules/settings/useSettings';
+import { Form } from '@/components/ui/Form';
 import { FormField } from '@/components/ui/FormField';
 import { FormLabel } from '@/components/ui/FormLabel';
 import { FormMessage } from '@/components/ui/FormMessage';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
-import { useSettings } from '@/modules/settings/useSettings';
-import { DEFAULT_GLOBAL_PRODUCTION_COST_SETTINGS, normalizeGlobalProductionCostSettings } from '@/lib/global-cost-settings';
-import { calculateDigitalColorCostPerPage } from '@/lib/production-time';
 
 interface MachineFormProps {
   machine?: Machine;
-  onSubmit: (data: MachineFormData & { maintenanceHistory?: MachineMaintenanceRecord[] }) => Promise<void>;
+  onSubmit: (data: MachineFormData) => Promise<void>;
   onClose: () => void;
 }
 
-type MaintenanceComponentItem = {
-  id: string;
-  name: string;
-  cost: number;
-  expectedLifetimePages: number;
-};
+type FormTab = 'GENERAL' | 'COMPATIBILITIES' | 'TECHNICAL' | 'MAINTENANCE';
 
-function createMaintenanceComponentItem(component?: Partial<MaintenanceComponentItem>, fallbackIndex = 0): MaintenanceComponentItem {
-  return {
-    id: component?.id ?? `maintenance-component-${fallbackIndex}-${Math.random().toString(36).slice(2, 10)}`,
-    name: component?.name ?? '',
-    cost: Number(component?.cost ?? 0),
-    expectedLifetimePages: Number(component?.expectedLifetimePages ?? 0),
-  };
+type SpeedProfileRow = { minWeight: number; maxWeight: number; speedPpm: number };
+type MaintenanceRow = { name: string; cost: number; expectedLifetimePages: number };
+type MaterialOption = { id: string; name: string; purchasePrice: number | null };
+
+function parseNumber(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-const MaintenanceComponentRow = memo(function MaintenanceComponentRow({
-  component,
-  onChange,
-  onDelete,
-}: {
-  component: MaintenanceComponentItem;
-  onChange: (component: MaintenanceComponentItem) => void;
-  onDelete: (componentId: string) => void;
-}) {
-  const [draft, setDraft] = useState(component);
+function normalizeSpeedProfiles(value: unknown): SpeedProfileRow[] {
+  if (!Array.isArray(value)) {
+    return [
+      { minWeight: 0, maxWeight: 120, speedPpm: 80 },
+      { minWeight: 121, maxWeight: 200, speedPpm: 60 },
+      { minWeight: 201, maxWeight: 300, speedPpm: 40 },
+    ];
+  }
 
-  useEffect(() => {
-    setDraft(component);
-  }, [component]);
+  const rows = value
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const row = entry as Record<string, unknown>;
+      return {
+        minWeight: Math.max(0, Math.round(parseNumber(row.minWeight))),
+        maxWeight: Math.max(0, Math.round(parseNumber(row.maxWeight))),
+        speedPpm: Math.max(0, Math.round(parseNumber(row.speedPpm))),
+      };
+    })
+    .filter((entry): entry is SpeedProfileRow => entry !== null);
 
-  const updateDraft = <K extends keyof MaintenanceComponentItem>(key: K, value: MaintenanceComponentItem[K]) => {
-    setDraft((current) => ({ ...current, [key]: value }));
-  };
+  return rows.length > 0 ? rows : [{ minWeight: 0, maxWeight: 120, speedPpm: 80 }];
+}
 
-  return (
-    <tr className="border-t border-amber-100">
-      <td className="px-3 py-2"><input type="text" placeholder="ex: Drum" value={draft.name ?? ''} onChange={(e) => updateDraft('name', e.target.value)} onBlur={() => onChange(draft)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-      <td className="px-3 py-2"><input type="number" value={draft.cost ?? 0} onChange={(e) => updateDraft('cost', Number(e.target.value) || 0)} onBlur={() => onChange(draft)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-      <td className="px-3 py-2"><input type="number" value={draft.expectedLifetimePages ?? 0} onChange={(e) => updateDraft('expectedLifetimePages', Number(e.target.value) || 0)} onBlur={() => onChange(draft)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-      <td className="px-3 py-2">{(Number(draft.cost ?? 0) / Math.max(Number(draft.expectedLifetimePages ?? 0), 1)).toFixed(2)}</td>
-      <td className="px-3 py-2"><button type="button" onClick={() => onDelete(component.id)} className="rounded border border-red-200 px-2 py-1 text-red-600">Șterge</button></td>
-    </tr>
-  );
-});
+function normalizeMaintenanceRows(value: unknown): MaintenanceRow[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    return [{ name: '', cost: 0, expectedLifetimePages: 1 }];
+  }
+
+  return value
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const row = entry as Record<string, unknown>;
+      return {
+        name: String(row.name ?? ''),
+        cost: Math.max(0, parseNumber(row.cost)),
+        expectedLifetimePages: Math.max(1, Math.round(parseNumber(row.expectedLifetimePages, 1))),
+      };
+    })
+    .filter((entry): entry is MaintenanceRow => entry !== null);
+}
+
+function normalizeMaterialsPayload(payload: unknown): MaterialOption[] {
+  const rows = Array.isArray(payload)
+    ? payload
+    : (payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown[] }).items)
+      ? (payload as { items: unknown[] }).items
+      : []);
+
+  return rows
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const row = entry as Record<string, unknown>;
+      const id = String(row.id ?? '').trim();
+      const name = String(row.name ?? '').trim();
+      if (!id || !name) return null;
+
+      const purchasePriceRaw = row.purchasePrice;
+      const purchasePrice = purchasePriceRaw === null || purchasePriceRaw === undefined || purchasePriceRaw === ''
+        ? null
+        : parseNumber(purchasePriceRaw);
+
+      return { id, name, purchasePrice };
+    })
+    .filter((entry): entry is MaterialOption => entry !== null);
+}
 
 function NumericField({ name, label, placeholder, step = '0.01', min = '0', suffix, tooltip }: {
   name: string; label: string; placeholder?: string; step?: string; min?: string; suffix?: string; tooltip?: string;
@@ -122,80 +154,24 @@ function SectionHeading({ title, description }: { title: string; description: st
 }
 
 export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
+  const [activeTab, setActiveTab] = useState<FormTab>('GENERAL');
+  const [electricityCostPerKwh, setElectricityCostPerKwh] = useState(2.4);
+  const [operatorCostFromSettings, setOperatorCostFromSettings] = useState(20);
+  const [speedProfiles, setSpeedProfiles] = useState<SpeedProfileRow[]>(() => {
+    const machineRecord = machine as unknown as Record<string, unknown> | undefined;
+    return normalizeSpeedProfiles(machineRecord?.speedProfiles);
+  });
+  const [maintenanceRows, setMaintenanceRows] = useState<MaintenanceRow[]>(() => {
+    const machineRecord = machine as unknown as Record<string, unknown> | undefined;
+    return normalizeMaintenanceRows(machineRecord?.maintenanceComponents);
+  });
+  const [materials, setMaterials] = useState<MaterialOption[]>([]);
+  const [selectedMaterialByRow, setSelectedMaterialByRow] = useState<Record<number, MaterialOption | null>>({});
+  const [pickerRowIndex, setPickerRowIndex] = useState<number | null>(null);
   const { getSystemSettings } = useSettings();
-  const [maintenanceRecords, setMaintenanceRecords] = useState<MachineMaintenanceRecord[]>(() => machine?.maintenanceHistory ?? []);
-  const [draftRecord, setDraftRecord] = useState<MachineMaintenanceRecord | null>(null);
-  const [isEditingMaintenance, setIsEditingMaintenance] = useState(false);
-  const [maintenanceComponents, setMaintenanceComponents] = useState<MaintenanceComponentItem[]>(() => Array.isArray(machine?.maintenanceComponents) && machine.maintenanceComponents.length > 0
-    ? machine.maintenanceComponents.map((component, index) => createMaintenanceComponentItem(component, index))
-    : [createMaintenanceComponentItem(undefined, 0)]);
-  const [globalCostSettings, setGlobalCostSettings] = useState(DEFAULT_GLOBAL_PRODUCTION_COST_SETTINGS);
-  const [availableMaterials, setAvailableMaterials] = useState<Array<{ id: string; name: string; purchasePrice?: number | null; salePrice?: number | null; unit?: string | null; categoryId?: string | null; categoryName?: string | null }>>([]);
-  const [tonerPickerIndex, setTonerPickerIndex] = useState<number | null>(null);
-  const [tonerMaterialSearch, setTonerMaterialSearch] = useState('');
-  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const maintenanceHistory = useMemo(() => {
-    return [...maintenanceRecords].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [maintenanceRecords]);
-
-  const latestMaintenanceDate = useMemo(() => {
-    const newest = maintenanceHistory[0];
-    return newest?.date ? new Date(newest.date).toLocaleDateString('ro-MD') : null;
-  }, [maintenanceHistory]);
-
-  useEffect(() => {
-    setMaintenanceRecords(machine?.maintenanceHistory ?? []);
-  }, [machine?.maintenanceHistory]);
-
-  useEffect(() => {
-    setMaintenanceComponents(Array.isArray(machine?.maintenanceComponents) && machine.maintenanceComponents.length > 0
-      ? machine.maintenanceComponents.map((component, index) => createMaintenanceComponentItem(component, index))
-      : [createMaintenanceComponentItem(undefined, 0)]);
-  }, [machine?.maintenanceComponents]);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const settings = await getSystemSettings();
-        setGlobalCostSettings(normalizeGlobalProductionCostSettings(settings));
-      } catch {
-        setGlobalCostSettings(DEFAULT_GLOBAL_PRODUCTION_COST_SETTINGS);
-      }
-    })();
-  }, [getSystemSettings]);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const response = await fetch('/api/admin/materials', { credentials: 'include' });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (Array.isArray(data)) {
-          setAvailableMaterials(data.map((item) => ({
-            id: String(item.id ?? ''),
-            name: String(item.name ?? ''),
-            purchasePrice: typeof item.purchasePrice === 'number' ? item.purchasePrice : null,
-            salePrice: typeof item.salePrice === 'number' ? item.salePrice : null,
-            unit: typeof item.unit === 'string' ? item.unit : null,
-            categoryId: typeof item.categoryId === 'string' ? item.categoryId : null,
-            categoryName:
-              typeof item.categoryName === 'string'
-                ? item.categoryName
-                : typeof item.category?.name === 'string'
-                  ? item.category.name
-                  : null,
-          })).filter((item) => item.id && item.name));
-        }
-      } catch {
-        setAvailableMaterials([]);
-      }
-    })();
-  }, []);
-
-  const form = useForm<any>({
+  const form = useForm<MachineFormInput, unknown, MachineFormData>({
     resolver: zodResolver(machineFormSchema),
-    shouldFocusError: false,
     defaultValues: {
       name:          machine?.name          ?? '',
       type:          machine?.type          ?? 'Digital Printer',
@@ -204,11 +180,8 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
       speed:         machine?.speed         ?? '',
       maxWidth:      machine?.maxWidth      ?? null,
       maxHeight:     machine?.maxHeight     ?? null,
-      operatorCostPerHour: machine?.operatorCostPerHour ?? globalCostSettings.productionOperatorCostMdlPerHour,
+      operatorCostPerHour: machine?.operatorCostPerHour ?? null,
       energyConsumptionKw: machine?.energyConsumptionKw ?? null,
-      electricityCostPerKwh: machine?.electricityCostPerKwh ?? globalCostSettings.electricityCostMdlPerKwh,
-      purchaseCostMdl: machine?.purchaseCostMdl ?? null,
-      expectedLifetimePages: machine?.expectedLifetimePages ?? null,
       costPerHour:      machine?.costPerHour     ?? null,
       speedM2PerHour:   machine?.speedM2PerHour  ?? null,
       inkPerM2:         machine?.inkPerM2        ?? null,
@@ -222,167 +195,17 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
       maxFormat:        machine?.maxFormat       ?? null,
       maxGramWeight:    machine?.maxGramWeight   ?? null,
       speedPpm:         machine?.speedPpm        ?? null,
-      speedProfiles:    machine?.speedProfiles ?? [
-        { minWeight: 0, maxWeight: 120, speedPpm: 80 },
-        { minWeight: 121, maxWeight: 200, speedPpm: 60 },
-        { minWeight: 201, maxWeight: 300, speedPpm: 40 },
-        { minWeight: 301, maxWeight: 400, speedPpm: 20 },
-      ],
-      maintenanceComponents: Array.isArray(machine?.maintenanceComponents) && machine.maintenanceComponents.length > 0 ? machine.maintenanceComponents : [{ name: '', cost: 0, expectedLifetimePages: 0 }],
-      tonerConsumables: Array.isArray(machine?.tonerConsumables) && machine.tonerConsumables.length > 0 ? machine.tonerConsumables : [{ type: availableMaterials[0]?.name ?? 'Alege material', materialId: availableMaterials[0]?.id ?? null, cost: Number(availableMaterials[0]?.purchasePrice ?? availableMaterials[0]?.salePrice ?? 0), yieldPages: 0 }],
       compatibleMaterialIds:    machine?.compatibleMaterialIds    ?? [],
       compatiblePrintMethodIds: machine?.compatiblePrintMethodIds ?? [],
-      description:     machine?.description     ?? '',
-      notes:           machine?.notes           ?? '',
       active: machine?.active ?? true,
     },
   });
 
   const { formState: { isSubmitting } } = form;
-  const equipmentType = useWatch({ control: form.control, name: 'equipmentType' });
-  const speedProfiles: Array<{ minWeight: number; maxWeight: number; speedPpm: number }> = useWatch({ control: form.control, name: 'speedProfiles' }) ?? [
-    { minWeight: 0, maxWeight: 120, speedPpm: 80 },
-    { minWeight: 121, maxWeight: 200, speedPpm: 60 },
-    { minWeight: 201, maxWeight: 300, speedPpm: 40 },
-    { minWeight: 301, maxWeight: 400, speedPpm: 20 },
-  ];
-  const tonerConsumables: Array<{ type: string; materialId: string | null; cost: number; yieldPages: number }> = useWatch({ control: form.control, name: 'tonerConsumables' }) ?? [{ type: 'Alege material', materialId: null, cost: 0, yieldPages: 0 }];
-  const energyConsumptionKw = Number(useWatch({ control: form.control, name: 'energyConsumptionKw' }) ?? 0) || 0;
-  const electricityCostPerKwh = Number(globalCostSettings.electricityCostMdlPerKwh ?? 0) || 0;
-  const operatorCostPerHour = Number(globalCostSettings.productionOperatorCostMdlPerHour ?? 0) || 0;
-  const costClickColor = Number(useWatch({ control: form.control, name: 'costClickColor' }) ?? 0) || 0;
-  const costClickBW = Number(useWatch({ control: form.control, name: 'costClickBW' }) ?? 0) || 0;
-  const servicePerClick = Number(useWatch({ control: form.control, name: 'servicePerClick' }) ?? 0) || 0;
-  const purchaseCostMdl = Number(useWatch({ control: form.control, name: 'purchaseCostMdl' }) ?? 0) || 0;
-  const expectedLifetimePages = Number(useWatch({ control: form.control, name: 'expectedLifetimePages' }) ?? 0) || 0;
-  const normalizedEquipmentType = normalizeEquipmentType(equipmentType ?? machine?.equipmentType ?? 'DIGITAL_COLOR');
-  const [activeTab, setActiveTab] = useState<'general' | 'compatibilities' | 'technical' | 'maintenance'>('general');
-  const equipmentCostPerPage = purchaseCostMdl / Math.max(expectedLifetimePages, 1);
-  const hourlyEnergyCost = energyConsumptionKw * electricityCostPerKwh;
-  const hourlyEnergyCostPerMinute = hourlyEnergyCost / 60;
-
-  useEffect(() => {
-    form.setValue('electricityCostPerKwh', electricityCostPerKwh);
-    form.setValue('operatorCostPerHour', operatorCostPerHour);
-  }, [form, electricityCostPerKwh, operatorCostPerHour]);
-
-  const tonerCostPerPage = useMemo<number>(() => tonerConsumables.reduce((acc, item) => acc + (Number(item.cost ?? 0) / Math.max(Number(item.yieldPages ?? 0), 1)), 0), [tonerConsumables]);
-
-  const maintenanceCostPerPage = useMemo<number>(() => maintenanceComponents.reduce((acc, component) => acc + (Number(component.cost ?? 0) / Math.max(Number(component.expectedLifetimePages ?? 0), 1)), 0), [maintenanceComponents]);
-
-  const clickCostPerPage = useMemo(() => {
-    const directClick = Math.max(costClickColor, costClickBW);
-    return directClick + servicePerClick;
-  }, [costClickColor, costClickBW, servicePerClick]);
-
-  const baseDigitalCostPerPage = useMemo(() => {
-    return equipmentCostPerPage + tonerCostPerPage + maintenanceCostPerPage + clickCostPerPage;
-  }, [equipmentCostPerPage, tonerCostPerPage, maintenanceCostPerPage, clickCostPerPage]);
-
-  const digitalProfileCosts: Array<{ minWeight: number; maxWeight: number; speedPpm: number; timeDrivenCostPerPage: number; netCostPerPage: number }> = useMemo(() => {
-    return speedProfiles.map((profile: { minWeight?: number; maxWeight?: number; speedPpm?: number }) => {
-      const ppm = Math.max(Number(profile?.speedPpm ?? 0), 1);
-      const pagesPerHour = ppm * 60;
-      const timeDrivenCostPerPage = (operatorCostPerHour + hourlyEnergyCost) / pagesPerHour;
-      const netCostPerPage = baseDigitalCostPerPage + timeDrivenCostPerPage;
-
-      return {
-        minWeight: Number(profile?.minWeight ?? 0),
-        maxWeight: Number(profile?.maxWeight ?? 0),
-        speedPpm: ppm,
-        timeDrivenCostPerPage,
-        netCostPerPage,
-      };
-    });
-  }, [speedProfiles, operatorCostPerHour, hourlyEnergyCost, baseDigitalCostPerPage]);
-
-  const updateSpeedProfile = (index: number, key: 'minWeight' | 'maxWeight' | 'speedPpm', value: number) => {
-    const next = [...speedProfiles];
-    next[index] = { ...next[index], [key]: value };
-    form.setValue('speedProfiles', next);
-  };
-
-  const updateMaintenanceComponent = (component: MaintenanceComponentItem) => {
-    setMaintenanceComponents((current) => current.map((item) => (item.id === component.id ? component : item)));
-  };
-
-  const addMaintenanceComponent = () => {
-    setMaintenanceComponents((current) => [...current, createMaintenanceComponentItem(undefined, current.length)]);
-  };
-
-  const deleteMaintenanceComponent = (componentId: string) => {
-    setMaintenanceComponents((current) => {
-      const next = current.filter((component) => component.id !== componentId);
-      return next.length > 0 ? next : [createMaintenanceComponentItem(undefined, 0)];
-    });
-  };
-
-  const updateTonerConsumable = (index: number, key: 'type' | 'materialId' | 'cost' | 'yieldPages', value: string | number | null) => {
-    form.setValue(`tonerConsumables.${index}.${key}` as const, value as never);
-  };
-
-  const addTonerConsumable = () => {
-    const fallbackMaterial = availableMaterials[0];
-    const next = [
-      ...tonerConsumables,
-      {
-        type: fallbackMaterial?.name ?? 'Alege material',
-        materialId: fallbackMaterial?.id ?? null,
-        cost: Number(fallbackMaterial?.purchasePrice ?? fallbackMaterial?.salePrice ?? 0),
-        yieldPages: 0,
-      },
-    ];
-    form.setValue('tonerConsumables', next as never);
-  };
-
-  const selectTonerMaterial = (index: number, selectedMaterialId: string) => {
-    const material = availableMaterials.find((item) => item.id === selectedMaterialId);
-    if (!material) {
-      updateTonerConsumable(index, 'type', 'Alege material');
-      updateTonerConsumable(index, 'materialId', null);
-      updateTonerConsumable(index, 'cost', 0);
-      setTonerPickerIndex(null);
-      return;
-    }
-
-    updateTonerConsumable(index, 'type', material.name);
-    updateTonerConsumable(index, 'materialId', material.id);
-    updateTonerConsumable(index, 'cost', Number(material.purchasePrice ?? material.salePrice ?? 0));
-    setTonerPickerIndex(null);
-  };
-
-  const materialLookup = new Map(availableMaterials.map((item) => [item.id, item]));
-
-  const filteredMaterials = useMemo(() => {
-    const search = tonerMaterialSearch.trim().toLowerCase();
-    if (!search) return availableMaterials;
-    return availableMaterials.filter((item) => {
-      const categoryName = String(item.categoryName ?? 'Fără mapă').toLowerCase();
-      return item.name.toLowerCase().includes(search) || categoryName.includes(search);
-    });
-  }, [availableMaterials, tonerMaterialSearch]);
-
-  const materialsByFolder = useMemo(() => {
-    const grouped = new Map<string, Array<{ id: string; name: string; purchasePrice?: number | null; salePrice?: number | null; unit?: string | null; categoryId?: string | null; categoryName?: string | null }>>();
-    filteredMaterials.forEach((material) => {
-      const folder = material.categoryName ?? 'Fără mapă';
-      const existing = grouped.get(folder) ?? [];
-      existing.push(material);
-      grouped.set(folder, existing);
-    });
-    return Array.from(grouped.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [filteredMaterials]);
-
-  useEffect(() => {
-    form.setValue(
-      'maintenanceComponents',
-      maintenanceComponents.map((component) => ({
-        name: component.name ?? '',
-        cost: Number(component.cost ?? 0),
-        expectedLifetimePages: Number(component.expectedLifetimePages ?? 0),
-      }))
-    );
-  }, [form, maintenanceComponents]);
+  const rawEquipmentType = useWatch({ control: form.control, name: 'equipmentType' });
+  const equipmentType = (rawEquipmentType && rawEquipmentType in EQUIPMENT_TYPE_CONFIG)
+    ? rawEquipmentType as keyof typeof EQUIPMENT_TYPE_CONFIG
+    : 'DIGITAL_COLOR';
 
   const handleTypeChange = (value: string) => {
     form.setValue('type', value);
@@ -391,77 +214,140 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
   };
 
   const handleFormSubmit = async (data: MachineFormData) => {
-    setSubmitError(null);
+    const payload = {
+      ...data,
+      speedProfiles,
+      maintenanceComponents: maintenanceRows,
+    } as MachineFormData;
 
-    const sortedRecords = [...maintenanceRecords].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    console.log('MACHINE_FORM_SUBMIT_START', {
-      name: data.name,
-      machineId: machine?.id,
-      maintenanceRecords: sortedRecords.length,
-    });
-
-    try {
-      const payload: MachineFormData & { maintenanceHistory?: MachineMaintenanceRecord[] } = {
-        ...(data as MachineFormData),
-        maintenanceHistory: sortedRecords,
-      };
-      await onSubmit(payload);
-      onClose();
-      console.log('MACHINE_FORM_ONSUBMIT_RESOLVED');
-    } catch (error) {
-      console.error('MACHINE_FORM_SUBMIT_FAILED', error);
-      const message = error instanceof Error && error.message
-        ? error.message
-        : 'Actualizarea nu a reusit. Verifica datele introduse si incearca din nou.';
-      setSubmitError(message);
-    }
+    await onSubmit(payload);
+    onClose();
   };
 
-  const etCfg = EQUIPMENT_TYPE_CONFIG[normalizedEquipmentType as keyof typeof EQUIPMENT_TYPE_CONFIG];
+  const etCfg = EQUIPMENT_TYPE_CONFIG[equipmentType];
 
-  const openNewMaintenanceForm = () => {
-    setDraftRecord({
-      id: `draft-${Date.now()}`,
-      machineId: machine?.id ?? 'new-machine',
-      date: new Date().toISOString().split('T')[0],
-      type: 'Preventive',
-      description: '',
-      cost: 0,
-      technician: '',
-      notes: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-    setIsEditingMaintenance(false);
-  };
+  const isDigitalEquipment = equipmentType === 'DIGITAL_COLOR' || equipmentType === 'DIGITAL_MONO';
+  const energyConsumptionKw = parseNumber(machine?.energyConsumptionKw ?? 0);
+  const hourlyEnergyCost = energyConsumptionKw * electricityCostPerKwh;
+  const minuteEnergyCost = hourlyEnergyCost / 60;
+  const machineRecord = machine as unknown as Record<string, unknown> | undefined;
 
-  const openEditMaintenanceForm = (record: MachineMaintenanceRecord) => {
-    setDraftRecord(record);
-    setIsEditingMaintenance(true);
-  };
+  const equipmentCostPerPage = useMemo(() => {
+    const purchaseCost = parseNumber(machineRecord?.purchaseCostMdl);
+    const expectedLifetimePages = Math.max(1, parseNumber(machineRecord?.expectedLifetimePages, 1));
+    if (purchaseCost <= 0) return 0;
+    return purchaseCost / expectedLifetimePages;
+  }, [machineRecord]);
 
-  const saveMaintenanceRecord = () => {
-    if (!draftRecord) return;
-
-    const normalizedDraft = {
-      ...draftRecord,
-      description: draftRecord.description?.trim() || 'Maintenance record',
-      cost: typeof draftRecord.cost === 'number' ? draftRecord.cost : Number(draftRecord.cost ?? 0),
+  useEffect(() => {
+    const loadSystemSettings = async () => {
+      try {
+        const settings = await getSystemSettings();
+        const electricityRaw = settings['production_cost.electricity_cost_mdl_per_kwh'];
+        const operatorRaw = settings['production_cost.production_operator_cost_mdl_per_hour'];
+        if (electricityRaw !== undefined) {
+          setElectricityCostPerKwh(parseNumber(electricityRaw, 2.4));
+        }
+        if (operatorRaw !== undefined) {
+          setOperatorCostFromSettings(parseNumber(operatorRaw, 20));
+        }
+      } catch {
+        // Keep defaults when settings API is unavailable.
+      }
     };
 
-    setMaintenanceRecords((current) => {
-      const existing = current.filter((item) => item.id !== normalizedDraft.id);
-      return [...existing, normalizedDraft].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    });
-    setDraftRecord(null);
-    setIsEditingMaintenance(false);
+    void loadSystemSettings();
+  }, [getSystemSettings]);
+
+  useEffect(() => {
+    if (!isDigitalEquipment || activeTab !== 'TECHNICAL') {
+      return;
+    }
+
+    const loadMaterials = async () => {
+      try {
+        const response = await fetch('/api/admin/materials', { credentials: 'include' });
+        if (!response.ok) {
+          setMaterials([]);
+          return;
+        }
+
+        const payload = await response.json();
+        const normalized = normalizeMaterialsPayload(payload);
+        setMaterials(normalized);
+
+        if (normalized.length > 0) {
+          const first = normalized[0];
+          setSelectedMaterialByRow((prev) => ({ ...prev, 0: prev[0] ?? first }));
+        }
+      } catch {
+        setMaterials([]);
+      }
+    };
+
+    void loadMaterials();
+  }, [activeTab, isDigitalEquipment]);
+
+  const technicalMethodTypes = Object.entries(EQUIPMENT_TYPE_CONFIG)
+    .map(([key, cfg]) => ({ key, label: cfg.label, description: cfg.description }));
+
+  const defaultMaintenanceDate = (() => {
+    if (!machine?.lastMaintenance) return null;
+    const parsed = new Date(machine.lastMaintenance);
+    if (Number.isNaN(parsed.getTime())) return null;
+    const day = String(parsed.getDate()).padStart(2, '0');
+    const month = String(parsed.getMonth() + 1).padStart(2, '0');
+    const year = parsed.getFullYear();
+    return `${day}.${month}.${year}`;
+  })();
+
+  const machineMaintenanceHistory = Array.isArray(machine?.maintenanceHistory) ? machine.maintenanceHistory : [];
+
+  const setSpeedProfileValue = (index: number, key: keyof SpeedProfileRow, value: number) => {
+    setSpeedProfiles((current) => current.map((row, rowIndex) => (
+      rowIndex === index ? { ...row, [key]: Math.max(0, Math.round(value)) } : row
+    )));
   };
 
-  const deleteMaintenanceRecord = (recordId: string) => {
-    setMaintenanceRecords((current) => current.filter((item) => item.id !== recordId));
-    if (draftRecord?.id === recordId) {
-      setDraftRecord(null);
-    }
+  const setMaintenanceRowValue = (index: number, key: keyof MaintenanceRow, value: string | number) => {
+    setMaintenanceRows((current) => current.map((row, rowIndex) => {
+      if (rowIndex !== index) return row;
+      if (key === 'name') {
+        return { ...row, name: String(value) };
+      }
+      const numeric = parseNumber(value, key === 'expectedLifetimePages' ? 1 : 0);
+      return {
+        ...row,
+        [key]: key === 'expectedLifetimePages' ? Math.max(1, Math.round(numeric)) : Math.max(0, numeric),
+      };
+    }));
+  };
+
+  const removeMaintenanceRow = (index: number) => {
+    setMaintenanceRows((current) => {
+      if (current.length <= 1) {
+        return [{ name: '', cost: 0, expectedLifetimePages: 1 }];
+      }
+      return current.filter((_, rowIndex) => rowIndex !== index);
+    });
+    setSelectedMaterialByRow((current) => {
+      const next = { ...current };
+      delete next[index];
+      return next;
+    });
+  };
+
+  const addMaintenanceRow = () => {
+    setMaintenanceRows((current) => [...current, { name: '', cost: 0, expectedLifetimePages: 1 }]);
+  };
+
+  const openMaterialPicker = (rowIndex: number) => setPickerRowIndex(rowIndex);
+  const closeMaterialPicker = () => setPickerRowIndex(null);
+
+  const selectMaterialForRow = (material: MaterialOption) => {
+    if (pickerRowIndex === null) return;
+    setSelectedMaterialByRow((current) => ({ ...current, [pickerRowIndex]: material }));
+    closeMaterialPicker();
   };
 
   return (
@@ -482,38 +368,16 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
           </button>
         </div>
 
-        <FormProvider {...form}>
-          <form onSubmit={form.handleSubmit(handleFormSubmit)} className="p-6 space-y-6" noValidate>
-            {submitError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-              >
-                <strong className="font-semibold">Actualizarea a esuat:</strong> {submitError}
-              </div>
-            )}
+        <Form form={form} onSubmit={handleFormSubmit} className="p-6 space-y-6">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setActiveTab('GENERAL')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'GENERAL' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>General</button>
+            <button type="button" onClick={() => setActiveTab('COMPATIBILITIES')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'COMPATIBILITIES' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Compatibilities</button>
+            <button type="button" onClick={() => setActiveTab('TECHNICAL')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'TECHNICAL' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Technical Parameters</button>
+            <button type="button" onClick={() => setActiveTab('MAINTENANCE')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'MAINTENANCE' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Maintenance</button>
+          </div>
 
-            <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-3">
-              {[
-                ['general', 'General'],
-                ['compatibilities', 'Compatibilities'],
-                ['technical', 'Technical Parameters'],
-                ['maintenance', 'Maintenance'],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setActiveTab(key as typeof activeTab)}
-                  className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                    activeTab === key ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <section className={activeTab === 'general' ? 'space-y-5 rounded-2xl border border-gray-200 bg-gray-50/70 p-5' : 'hidden'}>
+          {activeTab === 'GENERAL' && (
+          <section className="space-y-5 rounded-2xl border border-gray-200 bg-gray-50/70 p-5">
             <SectionHeading
               title="General"
               description="Datele de bază, categoria de cost și starea operațională a echipamentului."
@@ -534,7 +398,7 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
                 name="type"
                 render={({ field }) => (
                   <div>
-                    <FormLabel required>Tip echipament</FormLabel>
+                    <FormLabel required>Categorie echipament</FormLabel>
                     <select
                       value={field.value}
                       onChange={(e) => handleTypeChange(e.target.value)}
@@ -554,9 +418,9 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
               name="equipmentType"
               render={({ field }) => (
                 <div>
-                  <FormLabel required>Categorie calcul cost</FormLabel>
+                  <FormLabel required>Metoda tipar</FormLabel>
                   <div className="flex gap-3 flex-wrap">
-                    {(Object.entries(EQUIPMENT_TYPE_CONFIG) as [string, typeof EQUIPMENT_TYPE_CONFIG[keyof typeof EQUIPMENT_TYPE_CONFIG]][]).map(([key, cfg]) => (
+                    {technicalMethodTypes.map(({ key, label, description }) => (
                       <label
                         key={key}
                         className={`flex flex-col px-4 py-2.5 rounded-lg border-2 cursor-pointer transition-all ${
@@ -564,8 +428,8 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
                         }`}
                       >
                         <input type="radio" value={key} checked={field.value === key} onChange={() => field.onChange(key)} className="sr-only" />
-                        <span className={`text-sm font-semibold ${cfg.color}`}>{cfg.label}</span>
-                        <span className="text-xs text-gray-500">{cfg.description}</span>
+                        <span className="text-sm font-semibold text-blue-700">{label}</span>
+                        {description ? <span className="text-xs text-gray-500">{description}</span> : null}
                       </label>
                     ))}
                   </div>
@@ -599,6 +463,10 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
             />
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
+                {defaultMaintenanceDate ? `Last Maintenance: ${defaultMaintenanceDate}` : 'Last Maintenance: —'}
+              </div>
+
               <FormField
                 name="active"
                 render={({ field }) => (
@@ -650,8 +518,10 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
               )}
             />
           </section>
+          )}
 
-          <section className={activeTab === 'compatibilities' ? 'space-y-5 rounded-2xl border border-gray-200 bg-white p-5' : 'hidden'}>
+          {activeTab === 'COMPATIBILITIES' && (
+          <section className="space-y-5 rounded-2xl border border-gray-200 bg-white p-5">
             <SectionHeading
               title="Compatibilități"
               description="Selectează materialele și metodele de tipărire pe care le poate procesa acest echipament."
@@ -675,7 +545,7 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
               name="compatiblePrintMethodIds"
               render={({ field }) => (
                 <div>
-                  <FormLabel>Metode de tipărire compatibile</FormLabel>
+                  <FormLabel>Metode compatibile</FormLabel>
                   <PrintMethodCompatibilitySelector
                     selectedPrintMethodIds={field.value}
                     onChange={field.onChange}
@@ -685,15 +555,100 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
               )}
             />
           </section>
+          )}
 
-          <section className={activeTab === 'technical' ? 'space-y-5 rounded-2xl border border-gray-200 bg-white p-5' : 'hidden'}>
+          {activeTab === 'TECHNICAL' && (
+          <section className="space-y-5 rounded-2xl border border-gray-200 bg-white p-5">
             <SectionHeading
               title="Parametri tehnici"
               description="Valorile de mai jos sunt folosite pentru estimarea timpului și costului de producție."
             />
 
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+                <p className="text-sm font-semibold text-gray-800">Tarif operator</p>
+                <p className="text-sm text-gray-600">{operatorCostFromSettings.toFixed(2)} MDL/oră</p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+                <p className="text-sm font-semibold text-gray-800">Consum energie pe oră</p>
+                <p className="text-sm text-gray-600">{electricityCostPerKwh.toFixed(2)} MDL/kWh</p>
+                {energyConsumptionKw > 0 ? (
+                  <p className="text-xs text-gray-500">{hourlyEnergyCost.toFixed(2)} MDL/h · {minuteEnergyCost.toFixed(2)} MDL/min</p>
+                ) : null}
+              </div>
+            </div>
+
+            {isDigitalEquipment ? (
+              <div className="space-y-4 rounded-xl border border-blue-200 bg-blue-50 p-4">
+                <h3 className="text-sm font-semibold text-blue-800">Parametri Digital (cost per click/coală)</h3>
+                <p className="text-sm text-blue-700">Cost echipament / pagini: {equipmentCostPerPage.toFixed(2)}</p>
+                <p className="text-sm text-blue-700">Tonner</p>
+
+                <div className="rounded-lg border border-blue-200 bg-white p-3">
+                  <p className="text-sm font-semibold text-gray-800">Viteză după gramaj</p>
+                  <div className="mt-2 grid grid-cols-3 gap-2 text-xs font-semibold text-gray-600">
+                    <span>Gramaj</span>
+                    <span>Gramaj</span>
+                    <span>Viteză</span>
+                  </div>
+                  <div className="mt-2 space-y-2">
+                    {speedProfiles.map((profile, index) => (
+                      <div key={`speed-profile-${index}`} className="grid grid-cols-3 gap-2">
+                        <Input type="number" value={profile.minWeight} onChange={(event) => setSpeedProfileValue(index, 'minWeight', parseNumber(event.target.value))} />
+                        <Input type="number" value={profile.maxWeight} onChange={(event) => setSpeedProfileValue(index, 'maxWeight', parseNumber(event.target.value))} />
+                        <Input type="number" value={profile.speedPpm} onChange={(event) => setSpeedProfileValue(index, 'speedPpm', parseNumber(event.target.value))} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-blue-200 bg-white p-3">
+                  <p className="text-sm font-semibold text-gray-800">Consumabile</p>
+                  <div className="mt-2 grid grid-cols-4 gap-2 text-xs font-semibold text-gray-600">
+                    <span>Denumire</span>
+                    <span>Cost</span>
+                    <span>Durată pagini</span>
+                    <span>Cost / pagină</span>
+                  </div>
+                  <div className="mt-2 space-y-2">
+                    {maintenanceRows.map((row, index) => {
+                      const selected = selectedMaterialByRow[index] ?? null;
+                      const selectedName = selected?.name ?? (materials[0]?.name ?? 'Alege material');
+                      const selectedPrice = selected?.purchasePrice ?? (materials[0]?.purchasePrice ?? null);
+                      const costPerPage = row.expectedLifetimePages > 0 ? row.cost / row.expectedLifetimePages : 0;
+
+                      return (
+                        <div key={`maintenance-row-${index}`} className="space-y-2 rounded border border-gray-200 p-2">
+                          <div className="flex items-center gap-2">
+                            <button type="button" className="rounded border border-gray-300 px-3 py-1 text-sm" onClick={() => openMaterialPicker(index)}>
+                              {selectedName}
+                            </button>
+                            <Input readOnly value={selectedPrice ?? ''} />
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-2">
+                            <Input placeholder="ex: Drum" value={row.name} onChange={(event) => setMaintenanceRowValue(index, 'name', event.target.value)} />
+                            <Input type="number" value={row.cost} onChange={(event) => setMaintenanceRowValue(index, 'cost', event.target.value)} />
+                            <Input type="number" value={row.expectedLifetimePages} onChange={(event) => setMaintenanceRowValue(index, 'expectedLifetimePages', event.target.value)} />
+                            <div className="flex items-center rounded border border-gray-200 px-2 text-sm text-gray-700">{costPerPage.toFixed(2)}</div>
+                          </div>
+                          <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700" onClick={() => removeMaintenanceRow(index)}>
+                            Șterge
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button type="button" className="mt-3 rounded border border-blue-300 px-3 py-1 text-sm text-blue-700" onClick={addMaintenanceRow}>
+                    Adaugă consumabil
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {/* ===== LARGE FORMAT ===== */}
-            {['UV', 'LARGE_FORMAT', 'DTF', 'SUBLIMATION'].includes(normalizedEquipmentType) && (
+            {(equipmentType === 'LARGE_FORMAT' || equipmentType === 'UV' || equipmentType === 'DTF' || equipmentType === 'SUBLIMATION') && (
             <div className="space-y-4 rounded-xl border border-purple-200 bg-purple-50 p-4 animate-in fade-in slide-in-from-top-2 duration-300 transition-all">
               <h3 className="text-sm font-semibold text-purple-800">Parametri Large Format (cost per m²)</h3>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -706,267 +661,63 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <NumericField name="operatorCostPerHour" label="Cost operator" suffix="lei/h" placeholder="25" tooltip="Costul orar al operatorului alocat echipamentului." />
+                <NumericField name="maxWidth" label="Lățime max" suffix="mm" step="1" placeholder="3200" tooltip="Lățimea maximă a suportului acceptat de echipament." />
               </div>
             </div>
           )}
 
           {/* ===== DIGITAL ===== */}
-          {['DIGITAL_COLOR', 'DIGITAL_MONO'].includes(normalizedEquipmentType) && (
+          {(equipmentType === 'DIGITAL_COLOR' || equipmentType === 'DIGITAL_MONO') && (
             <div className="space-y-4 rounded-xl border border-blue-200 bg-blue-50 p-4 animate-in fade-in slide-in-from-top-2 duration-300 transition-all">
               <h3 className="text-sm font-semibold text-blue-800">Parametri Digital (cost per click/coală)</h3>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <NumericField name="purchaseCostMdl" label="Cost echipament" suffix="MDL" step="0.01" placeholder="80000" tooltip="Costul total al echipamentului, folosit la calculul amortizării per pagină." />
-                <NumericField name="expectedLifetimePages" label="Pagini recomandate" suffix="pagini" step="1" placeholder="1000000" tooltip="Numărul estimat de pagini de-a lungul duratei de viață a echipamentului." />
-                <div>
-                  <FormLabel>Preț per pagină</FormLabel>
-                  <div className="flex h-10 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-blue-900">
-                    {equipmentCostPerPage.toFixed(4)} MDL/pag.
-                  </div>
-                </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <NumericField name="costClickColor"  label="Click color"   suffix="lei/click" step="0.0001" placeholder="0.0850" tooltip="Costul total per pagină color imprimată." />
+                <NumericField name="costClickBW"     label="Click A/N"     suffix="lei/click" step="0.0001" placeholder="0.0120" tooltip="Costul total per pagină alb-negru imprimată." />
+                <NumericField name="servicePerClick" label="Service/click"  suffix="lei/click" step="0.000001" placeholder="0.005000" tooltip="Taxa de service sau mentenanță repartizată pentru fiecare click imprimat." />
+                <NumericField name="speedPpm"        label="Viteză"         suffix="ppm" step="1" placeholder="100" tooltip="Numărul de pagini pe minut folosit pentru estimarea timpului de producție." />
+                <NumericField name="maxGramWeight"   label="Gramaj max"     suffix="g/m²" step="1" placeholder="300" tooltip="Gramajul maxim acceptat al hârtiei sau suportului printat." />
               </div>
-
-              <div className="grid grid-cols-3 gap-4">
-                <NumericField name="energyConsumptionKw" label="Consum kW/oră" suffix="kW" step="0.1" placeholder="2.8" tooltip="Consum energetic mediu pe oră." />
-                <div>
-                  <FormLabel>Tarif electric <span className="text-xs text-gray-400">(MDL/kWh)</span></FormLabel>
-                  <div className="flex h-10 items-center rounded-lg border border-gray-300 bg-gray-100 px-3 text-sm font-semibold text-blue-900">
-                    {electricityCostPerKwh.toFixed(2)}
-                  </div>
-                  <div className="mt-1 text-xs text-gray-500">Din System Settings</div>
-                </div>
-                <div>
-                  <FormLabel>Preț energie / oră</FormLabel>
-                  <div className="flex h-10 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-blue-900">
-                    {hourlyEnergyCost.toFixed(2)} MDL/oră
-                  </div>
-                  <div className="mt-1 text-xs text-blue-700">{hourlyEnergyCostPerMinute.toFixed(2)} MDL/min</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4">
-                <div>
-                  <FormLabel>Cost operator <span className="text-xs text-gray-400">(MDL/oră)</span></FormLabel>
-                  <div className="flex h-10 items-center rounded-lg border border-gray-300 bg-gray-100 px-3 text-sm font-semibold text-blue-900">
-                    {operatorCostPerHour.toFixed(2)}
-                  </div>
-                  <div className="mt-1 text-xs text-gray-500">Din System Settings</div>
-                </div>
-              </div>
-
-              <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <h4 className="text-sm font-semibold text-violet-800">Tonner</h4>
-                  <button
-                    type="button"
-                    onClick={addTonerConsumable}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Adaugă tonner
-                  </button>
-                </div>
-                <div className="overflow-hidden rounded-lg border border-violet-200 bg-white">
-                  <table className="min-w-full text-sm">
-                    <thead className="bg-violet-50 text-violet-900">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Tip</th>
-                        <th className="px-3 py-2 text-left">Preț</th>
-                        <th className="px-3 py-2 text-left">Pagini / toner</th>
-                        <th className="px-3 py-2 text-left">Cost / pagină</th>
-                        <th className="px-3 py-2 text-left">Acțiune</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tonerConsumables.map((item, index) => (
-                        <tr key={index} className="border-t border-violet-100">
-                          <td className="px-3 py-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTonerPickerIndex(index);
-                                setTonerMaterialSearch('');
-                              }}
-                              className="w-full rounded border border-violet-200 bg-violet-50 px-2 py-1 text-left text-violet-700 hover:bg-violet-100"
-                            >
-                              {item.type || 'Alege material'}
-                            </button>
-                          </td>
-                          <td className="px-3 py-2"><input type="number" readOnly value={item.cost ?? 0} className="w-full rounded border border-gray-300 bg-gray-50 px-2 py-1" /></td>
-                          <td className="px-3 py-2"><input type="number" value={item.yieldPages ?? 0} onChange={(e) => updateTonerConsumable(index, 'yieldPages', Number(e.target.value) || 0)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-                          <td className="px-3 py-2">{((Number(item.cost ?? 0) / Math.max(Number(item.yieldPages ?? 0), 1))).toFixed(2)}</td>
-                          <td className="px-3 py-2"><button type="button" className="rounded border border-red-200 px-2 py-1 text-red-600">Șterge</button></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {tonerPickerIndex !== null && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-                  <div className="w-full max-w-3xl rounded-xl border border-violet-200 bg-white shadow-xl">
-                    <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3">
-                      <h4 className="text-sm font-semibold text-violet-900">Selectează material tonner după mapă</h4>
-                      <button
-                        type="button"
-                        onClick={() => setTonerPickerIndex(null)}
-                        className="rounded border border-gray-200 p-1 text-gray-500 hover:bg-gray-50"
-                        aria-label="Închide selector material"
+              <div className="grid grid-cols-2 gap-4">
+                <FormField
+                  name="maxFormat"
+                  render={({ field }) => (
+                    <div>
+                      <FormLabel>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>Format maxim</span>
+                          <span
+                            title="Formatul maxim al colii sau suportului acceptat de echipament."
+                            aria-label="Formatul maxim al colii sau suportului acceptat de echipament."
+                            className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-100 text-gray-500 cursor-help"
+                          >
+                            <Info className="h-3 w-3" />
+                          </span>
+                        </span>
+                      </FormLabel>
+                      <select
+                        value={field.value ?? ''}
+                        onChange={(e) => field.onChange(e.target.value || null)}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                       >
-                        <X className="h-4 w-4" />
-                      </button>
+                        <option value="">— selectează —</option>
+                        {['A4', 'A3', 'SRA3', 'SRA2', 'B2', 'B1'].map((f) => (
+                          <option key={f} value={f}>{f}</option>
+                        ))}
+                      </select>
                     </div>
-
-                    <div className="border-b border-gray-100 px-4 py-3">
-                      <input
-                        type="text"
-                        value={tonerMaterialSearch}
-                        onChange={(e) => setTonerMaterialSearch(e.target.value)}
-                        placeholder="Caută material sau mapă..."
-                        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-
-                    <div className="max-h-[55vh] overflow-y-auto px-4 py-3">
-                      {materialsByFolder.length === 0 ? (
-                        <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-4 text-sm text-gray-500">
-                          Nu există materiale pentru filtrul curent.
-                        </div>
-                      ) : (
-                        <div className="space-y-4">
-                          {materialsByFolder.map(([folder, materials]) => (
-                            <div key={folder} className="rounded-lg border border-gray-200">
-                              <div className="border-b border-gray-100 bg-gray-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-gray-700">
-                                {folder}
-                              </div>
-                              <div className="grid grid-cols-1 gap-2 p-3 md:grid-cols-2">
-                                {materials.map((material) => {
-                                  const isSelected = tonerConsumables[tonerPickerIndex]?.materialId === material.id;
-                                  return (
-                                    <button
-                                      key={material.id}
-                                      type="button"
-                                      onClick={() => selectTonerMaterial(tonerPickerIndex, material.id)}
-                                      className={`rounded-lg border px-3 py-2 text-left transition ${
-                                        isSelected
-                                          ? 'border-violet-400 bg-violet-50 text-violet-900'
-                                          : 'border-gray-200 bg-white text-gray-800 hover:bg-gray-50'
-                                      }`}
-                                    >
-                                      <div className="text-sm font-medium">{material.name}</div>
-                                      <div className="mt-1 text-xs text-gray-500">
-                                        Preț: {Number(material.purchasePrice ?? material.salePrice ?? 0).toFixed(2)} MDL
-                                        {material.unit ? ` / ${material.unit}` : ''}
-                                      </div>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-sm font-semibold text-amber-800">Consumabile</div>
-                  <button
-                    type="button"
-                    onClick={addMaintenanceComponent}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Adaugă consumabil
-                  </button>
-                </div>
-                <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
-                  <table className="min-w-full text-sm">
-                    <thead className="bg-amber-50 text-amber-900">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Denumire</th>
-                        <th className="px-3 py-2 text-left">Preț</th>
-                        <th className="px-3 py-2 text-left">Pagini recomandate</th>
-                        <th className="px-3 py-2 text-left">Cost / pagină</th>
-                        <th className="px-3 py-2 text-left">Acțiune</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {maintenanceComponents.map((component) => (
-                        <MaintenanceComponentRow
-                          key={component.id}
-                          component={component}
-                          onChange={updateMaintenanceComponent}
-                          onDelete={deleteMaintenanceComponent}
-                        />
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                  )}
+                />
+                <NumericField name="operatorCostPerHour" label="Cost operator" suffix="lei/h" placeholder="20" tooltip="Costul orar al operatorului alocat acestei imprimante." />
               </div>
-
-              <div className="rounded-xl border border-cyan-200 bg-white p-3">
-                <div className="mb-2 text-sm font-semibold text-cyan-800" dangerouslySetInnerHTML={{ __html: 'Vitez&#259; dup&#259; gramaj' }} />
-                <div className="overflow-hidden rounded-lg border border-cyan-100">
-                  <table className="min-w-full text-sm">
-                    <thead className="bg-cyan-50 text-cyan-900">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Gramaj min</th>
-                        <th className="px-3 py-2 text-left">Gramaj max</th>
-                        <th className="px-3 py-2 text-left">Viteză</th>
-                        <th className="px-3 py-2 text-left">Cost net / pagină</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {speedProfiles.map((profile: { minWeight: number; maxWeight: number; speedPpm: number }, index: number) => (
-                        <tr key={`${profile.minWeight}-${profile.maxWeight}-${index}`} className="border-t border-cyan-100">
-                          <td className="px-3 py-2"><input type="number" value={profile.minWeight ?? 0} onChange={(e) => updateSpeedProfile(index, 'minWeight', Number(e.target.value) || 0)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-                          <td className="px-3 py-2"><input type="number" value={profile.maxWeight ?? 0} onChange={(e) => updateSpeedProfile(index, 'maxWeight', Number(e.target.value) || 0)} className="w-full rounded border border-gray-300 px-2 py-1" /></td>
-                          <td className="px-3 py-2">
-                            <input type="number" value={profile.speedPpm ?? 0} onChange={(e) => updateSpeedProfile(index, 'speedPpm', Number(e.target.value) || 0)} className="w-full rounded border border-gray-300 px-2 py-1" />
-                            <div className="mt-1 text-xs text-cyan-700">
-                              {digitalProfileCosts[index] ? `~${digitalProfileCosts[index].netCostPerPage.toFixed(4)} MDL/pag.` : ''}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 text-cyan-900 font-semibold">
-                            {digitalProfileCosts[index] ? `${digitalProfileCosts[index].netCostPerPage.toFixed(4)} MDL` : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              <div className="grid grid-cols-2 gap-4">
+                <NumericField name="maxWidth"  label="Lățime max"   suffix="mm" step="1" tooltip="Lățimea maximă acceptată pentru coli sau suporturi speciale." />
+                <NumericField name="maxHeight" label="Înălțime max" suffix="mm" step="1" tooltip="Înălțimea maximă acceptată pentru coli sau suporturi speciale." />
               </div>
-
-              <div className="grid grid-cols-1 gap-4">
-                <NumericField name="printMarginsMm" label="Margini neprintabile" suffix="mm" step="0.1" placeholder="5" tooltip="Marginea neprintabilă de pe perimetrul foii." />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4">
-                <FormField name="maxFormat" render={({ field }) => (
-                  <div>
-                    <FormLabel>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span>Format maxim</span>
-                        <span title="Formatul maxim al colii sau suportului acceptat de echipament." aria-label="Formatul maxim al colii sau suportului acceptat de echipament." className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-100 text-gray-500 cursor-help"><Info className="h-3 w-3" /></span>
-                      </span>
-                    </FormLabel>
-                    <select value={field.value ?? ''} onChange={(e) => field.onChange(e.target.value || null)} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
-                      <option value="">— selectează —</option>
-                      {['A4', 'A3', 'SRA3', 'SRA2', 'B2', 'B1'].map((f) => (<option key={f} value={f}>{f}</option>))}
-                    </select>
-                  </div>
-                )} />
-              </div>
-
             </div>
           )}
 
-          {/* ===== HOURLY ===== */}
-          {['OFFSET', 'EMBROIDERY', 'PLOTTER_CUTTING'].includes(normalizedEquipmentType) && (
+          {/* ===== HOURLY / OTHER ===== */}
+          {!(equipmentType === 'DIGITAL_COLOR' || equipmentType === 'DIGITAL_MONO' || equipmentType === 'LARGE_FORMAT' || equipmentType === 'UV' || equipmentType === 'DTF' || equipmentType === 'SUBLIMATION') && (
             <div className="space-y-4 rounded-xl border border-orange-200 bg-orange-50 p-4 animate-in fade-in slide-in-from-top-2 duration-300 transition-all">
               <h3 className="text-sm font-semibold text-orange-800">Parametri Orar (cost per oră)</h3>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -1000,155 +751,77 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
             </div>
           )}
           </section>
+          )}
 
-          <section className={activeTab === 'maintenance' ? 'space-y-5 rounded-2xl border border-gray-200 bg-white p-5' : 'hidden'}>
-            <div className="flex items-center justify-between border-b border-gray-200 pb-3">
-              <div>
-                <h3 className="text-sm font-semibold uppercase tracking-wide text-gray-900">Maintenance</h3>
-                <p className="mt-1 text-sm text-gray-500">Full maintenance history and audit trail.</p>
-                {latestMaintenanceDate && (
-                  <p className="mt-1 text-sm font-medium text-gray-700">Last Maintenance: {latestMaintenanceDate}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={openNewMaintenanceForm}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
-              >
-                <Plus className="h-4 w-4" />
+          {activeTab === 'MAINTENANCE' && (
+            <section className="space-y-5 rounded-2xl border border-gray-200 bg-white p-5">
+              <SectionHeading
+                title="Mentenanță"
+                description="Istoric operațiuni de service și corecții pentru utilaj."
+              />
+
+              {machineMaintenanceHistory.length > 0 ? (
+                <div className="space-y-2">
+                  {machineMaintenanceHistory.map((entry, index) => (
+                    <div key={entry.id ?? `${index}`} className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700">
+                      <p className="font-medium">{entry.type ?? 'Preventive'}</p>
+                      {entry.description ? <p>{entry.description}</p> : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-500">Nu există intrări de mentenanță.</p>
+              )}
+
+              <button type="button" className="rounded border border-blue-300 px-3 py-2 text-sm text-blue-700">
                 Add Maintenance
               </button>
-            </div>
+            </section>
+          )}
 
-            {draftRecord && (
-              <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Date</label>
-                    <input
-                      type="date"
-                      value={draftRecord.date}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, date: e.target.value })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    />
+          {/* Consumabile Utilaj */}
+          <EquipmentConsumables 
+            machineId={machine?.id || null} 
+            initialConsumables={machine?.consumables || []}
+          />
+
+          {pickerRowIndex !== null ? (
+            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50">
+              <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-lg bg-white p-4">
+                <h4 className="text-lg font-semibold text-gray-900">Selectează materialul</h4>
+                {materials.length > 0 ? (
+                  <div className="mt-3 space-y-2">
+                    {materials.map((material) => (
+                      <button
+                        key={material.id}
+                        type="button"
+                        className="w-full rounded border border-gray-200 px-3 py-2 text-left text-sm hover:bg-gray-50"
+                        onClick={() => selectMaterialForRow(material)}
+                      >
+                        {material.name}
+                      </button>
+                    ))}
                   </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Maintenance Type</label>
-                    <select
-                      value={draftRecord.type}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, type: e.target.value as MachineMaintenanceRecord['type'] })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    >
-                      {['Preventive', 'Corrective', 'Calibration', 'Repair', 'Part Replacement', 'Inspection'].map((type) => (
-                        <option key={type} value={type}>{type}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Description</label>
-                    <input
-                      value={draftRecord.description}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, description: e.target.value })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Cost</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={draftRecord.cost ?? 0}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, cost: Number(e.target.value) || 0 })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Technician</label>
-                    <input
-                      value={draftRecord.technician ?? ''}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, technician: e.target.value })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Notes</label>
-                    <textarea
-                      rows={3}
-                      value={draftRecord.notes ?? ''}
-                      onChange={(e) => setDraftRecord({ ...draftRecord, notes: e.target.value })}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                    />
-                  </div>
-                </div>
-                <div className="mt-4 flex justify-end gap-2">
-                  <button type="button" onClick={() => setDraftRecord(null)} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700">Cancel</button>
-                  <button type="button" onClick={saveMaintenanceRecord} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white">Save Maintenance</button>
+                ) : (
+                  <p className="mt-3 text-sm text-gray-500">Nu există materiale disponibile</p>
+                )}
+                <div className="mt-4 flex justify-end">
+                  <button type="button" className="rounded border border-gray-300 px-3 py-2 text-sm" onClick={closeMaterialPicker}>Închide</button>
                 </div>
               </div>
-            )}
-
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="min-w-full divide-y divide-gray-200 text-sm">
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Date</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Type</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Description</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Cost</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Technician</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Notes</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-700">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200 bg-white">
-                  {maintenanceHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-3 py-6 text-center text-gray-500">No maintenance records yet.</td>
-                    </tr>
-                  ) : (
-                    maintenanceHistory.map((record) => (
-                      <tr key={record.id} className="align-top">
-                        <td className="px-3 py-2">{new Date(record.date).toLocaleDateString('ro-MD')}</td>
-                        <td className="px-3 py-2">{record.type}</td>
-                        <td className="px-3 py-2">{record.description}</td>
-                        <td className="px-3 py-2">{record.cost != null ? `${record.cost.toFixed(2)} €` : '—'}</td>
-                        <td className="px-3 py-2">{record.technician || '—'}</td>
-                        <td className="px-3 py-2 max-w-xs">{record.notes || '—'}</td>
-                        <td className="px-3 py-2">
-                          <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => openEditMaintenanceForm(record)} className="rounded border border-gray-200 p-1.5 hover:bg-gray-100" aria-label="Edit Maintenance">
-                              <Pencil className="h-3.5 w-3.5 text-gray-600" />
-                            </button>
-                            <button type="button" onClick={() => deleteMaintenanceRecord(record.id)} className="rounded border border-red-200 p-1.5 hover:bg-red-50" aria-label="Delete Maintenance">
-                              <Trash2 className="h-3.5 w-3.5 text-red-600" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
             </div>
-          </section>
+          ) : null}
 
           {/* Acțiuni */}
-            <div className="flex gap-3 pt-4 border-t border-gray-200">
-              <Button type="button" variant="ghost" onClick={onClose} className="flex-1">
-                Anulează
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                loading={isSubmitting}
-                className="flex-1"
-              >
-                {machine ? 'Actualizează' : 'Adaugă echipament'}
-              </Button>
-            </div>
-          </form>
-        </FormProvider>
+          <div className="flex gap-3 pt-4 border-t border-gray-200">
+            <Button type="button" variant="ghost" onClick={onClose} className="flex-1">
+              Anulează
+            </Button>
+            <Button type="submit" variant="primary" loading={isSubmitting} className="flex-1">
+              {machine ? 'Actualizează' : 'Adaugă echipament'}
+            </Button>
+          </div>
+        </Form>
       </div>
     </div>
   );
