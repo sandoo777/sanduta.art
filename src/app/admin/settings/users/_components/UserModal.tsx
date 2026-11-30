@@ -97,7 +97,7 @@ export function UserModal({ user, onClose, canManageRoles }: UserModalProps) {
       }
 
       onClose(true);
-    } catch (_error) {
+    } catch (error) {
       // Error is handled by the hook
       console.error("Error saving user:", error);
     }

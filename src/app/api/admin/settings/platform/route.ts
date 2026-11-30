@@ -121,7 +121,7 @@ export async function GET(_req: NextRequest) {
  * PUT /api/admin/settings/platform
  * Actualizează setările platformei
  */
-export async function PUT(_req: NextRequest) {
+export async function PUT(req: NextRequest) {
   try {
     const { user, error } = await requireRole(["ADMIN"]);
     if (error) return error;
@@ -175,19 +175,67 @@ export async function PUT(_req: NextRequest) {
  * PATCH /api/admin/settings/platform
  * Actualizează parțial setările platformei
  */
-export async function PATCH(_req: NextRequest) {
+export async function PATCH(req: NextRequest) {
   try {
     const { user, error } = await requireRole(["ADMIN"]);
     if (error) return error;
 
     const body = await req.json();
 
+    if (!isObject(body)) {
+      return createErrorResponse("Invalid payload", 400);
+    }
+
     logger.info("API:Settings:Platform", "Patching platform settings", {
       userId: user.id,
     });
 
-    // Merge partial updates
-    platformSettings = deepMerge(platformSettings, body);
+    // Merge partial updates by section
+    const nextSettings: PlatformSettings = { ...platformSettings };
+    const validSections: Array<keyof PlatformSettings> = ["general", "business", "financial", "email", "notifications"];
+
+    for (const section of validSections) {
+      const sectionPatch = (body as Record<string, unknown>)[section];
+      if (sectionPatch === undefined) continue;
+      if (!isObject(sectionPatch)) {
+        return createErrorResponse(`Invalid payload for section ${section}`, 400);
+      }
+
+      switch (section) {
+        case "general":
+          nextSettings.general = deepMergeRecord(
+            platformSettings.general as Record<string, unknown>,
+            sectionPatch
+          ) as PlatformSettings["general"];
+          break;
+        case "business":
+          nextSettings.business = deepMergeRecord(
+            platformSettings.business as Record<string, unknown>,
+            sectionPatch
+          ) as PlatformSettings["business"];
+          break;
+        case "financial":
+          nextSettings.financial = deepMergeRecord(
+            platformSettings.financial as Record<string, unknown>,
+            sectionPatch
+          ) as PlatformSettings["financial"];
+          break;
+        case "email":
+          nextSettings.email = deepMergeRecord(
+            platformSettings.email as Record<string, unknown>,
+            sectionPatch
+          ) as PlatformSettings["email"];
+          break;
+        case "notifications":
+          nextSettings.notifications = deepMergeRecord(
+            platformSettings.notifications as Record<string, unknown>,
+            sectionPatch
+          ) as PlatformSettings["notifications"];
+          break;
+      }
+    }
+
+    platformSettings = nextSettings;
 
     logger.info("API:Settings:Platform", "Platform settings patched", {
       userId: user.id,
@@ -204,19 +252,25 @@ export async function PATCH(_req: NextRequest) {
 }
 
 // Helper function pentru deep merge
-function deepMerge(target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
-  const output = { ...target };
+function deepMergeRecord(target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
+  const output: Record<string, unknown> = { ...target };
   
   if (isObject(target) && isObject(source)) {
     Object.keys(source).forEach((key) => {
-      if (isObject(source[key])) {
+      const sourceValue = source[key];
+      if (isObject(sourceValue)) {
         if (!(key in target)) {
-          Object.assign(output, { [key]: source[key] });
+          Object.assign(output, { [key]: sourceValue });
         } else {
-          output[key] = deepMerge(target[key] as Record<string, unknown>, source[key] as Record<string, unknown>);
+          const targetValue = target[key];
+          if (isObject(targetValue)) {
+            output[key] = deepMergeRecord(targetValue, sourceValue);
+          } else {
+            output[key] = sourceValue;
+          }
         }
       } else {
-        Object.assign(output, { [key]: source[key] });
+        Object.assign(output, { [key]: sourceValue });
       }
     });
   }

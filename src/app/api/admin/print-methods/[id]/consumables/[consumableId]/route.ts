@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
@@ -28,7 +29,7 @@ export async function PATCH(
 
     if (!validationResult.success) {
       return NextResponse.json(
-        { error: 'Validation failed', details: validationResult.error.errors },
+        { error: 'Validation failed', details: validationResult.error.issues },
         { status: 400 }
       );
     }
@@ -56,9 +57,9 @@ export async function PATCH(
       );
     }
 
-    // Build update data
-    const updateData: any = {};
-    
+    // Build update data using the real Prisma update contract
+    const updateData: Prisma.PrintMethodConsumableUpdateInput = {};
+
     if (data.costPerSqm !== undefined) updateData.costPerSqm = data.costPerSqm;
     if (data.costPerJob !== undefined) updateData.costPerJob = data.costPerJob;
     if (data.active !== undefined) updateData.active = data.active;
@@ -75,7 +76,8 @@ export async function PATCH(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            salePrice: true,
+            purchasePrice: true,
             active: true,
           },
         },
@@ -95,7 +97,8 @@ export async function PATCH(
       updatedAt: consumable.updatedAt.toISOString(),
       material: {
         ...consumable.material,
-        pricePerUnit: consumable.material.pricePerUnit ? Number(consumable.material.pricePerUnit) : null,
+        salePrice: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
+        purchasePrice: consumable.material.purchasePrice ? Number(consumable.material.purchasePrice) : null,
       },
     };
 

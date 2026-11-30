@@ -1,6 +1,7 @@
-const express = require('express');
+import express from 'express';
+import seed from '../../../data/materials.json' assert { type: 'json' };
+
 const router = express.Router();
-const seed = require('../../../data/materials.json');
 
 router.get('/api/materials', (_req, res) => res.json({ materials: seed }));
 router.get('/api/materials/:id', (req, res) => {
@@ -10,4 +11,4 @@ router.get('/api/materials/:id', (req, res) => {
   return res.status(404).json({ error: 'not found' });
 });
 
-module.exports = router;
+export default router;

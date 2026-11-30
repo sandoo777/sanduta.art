@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, ChevronDown, ChevronRight, Edit2, Check, X, GripVertical } from 'lucide-react';
+import { Plus, Trash2, ChevronDown, ChevronRight, Check, X, GripVertical } from 'lucide-react';
 import {
   useProductAttributes,
   type ProductAttributeData,

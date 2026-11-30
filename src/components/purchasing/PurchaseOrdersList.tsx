@@ -42,7 +42,7 @@ export function PurchaseOrdersList() {
       const response = await fetch('/api/suppliers');
       const data = await response.json();
       if (response.ok) setSuppliers(Array.isArray(data.items) ? data.items : []);
-    } catch (_error) {
+    } catch (error) {
       setSuppliers([]);
     }
   };

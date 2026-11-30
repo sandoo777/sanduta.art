@@ -21,11 +21,11 @@ describe('Configurator Integration Tests', () => {
       {
         id: 'opt-1',
         name: 'Paper Type',
-        type: 'select',
+        type: 'dropdown',
         required: true,
         values: [
-          { value: 'glossy', label: 'Glossy', priceModifier: 0 },
-          { value: 'matte', label: 'Matte', priceModifier: 5 },
+          { id: 'opt-1-glossy', value: 'glossy', label: 'Glossy', priceModifier: 0 },
+          { id: 'opt-1-matte', value: 'matte', label: 'Matte', priceModifier: 5 },
         ],
       },
       {
@@ -34,8 +34,8 @@ describe('Configurator Integration Tests', () => {
         type: 'checkbox',
         required: false,
         values: [
-          { value: 'lamination', label: 'Lamination', priceModifier: 10 },
-          { value: 'uv', label: 'UV Coating', priceModifier: 15 },
+          { id: 'opt-2-lamination', value: 'lamination', label: 'Lamination', priceModifier: 10 },
+          { id: 'opt-2-uv', value: 'uv', label: 'UV Coating', priceModifier: 15 },
         ],
       },
     ],
@@ -63,13 +63,16 @@ describe('Configurator Integration Tests', () => {
       {
         id: 'pm-1',
         name: 'Digital Print',
+        type: 'DIGITAL',
         costPerM2: 50,
         maxWidth: 2000,
         maxHeight: 2000,
+        materialIds: ['mat-1', 'mat-2'],
       },
       {
         id: 'pm-2',
         name: 'Offset Print',
+        type: 'OFFSET',
         costPerSheet: 100,
         materialIds: ['mat-1'],
       },
@@ -79,12 +82,15 @@ describe('Configurator Integration Tests', () => {
         id: 'fin-1',
         name: 'Standard Cut',
         costFix: 5,
+        compatibleMaterialIds: ['mat-1', 'mat-2'],
+        compatiblePrintMethodIds: ['pm-1', 'pm-2'],
       },
       {
         id: 'fin-2',
         name: 'Die Cut',
         costPerUnit: 2,
         compatibleMaterialIds: ['mat-1'],
+        compatiblePrintMethodIds: ['pm-1', 'pm-2'],
       },
     ],
     pricing: {
@@ -96,8 +102,14 @@ describe('Configurator Integration Tests', () => {
       ],
     },
     production: {
+      operations: [
+        { name: 'print', timeMinutes: 30, order: 1 },
+        { name: 'cut', timeMinutes: 15, order: 2 },
+      ],
+      estimatedTime: 45,
       leadTimeDays: 5,
       stockQuantity: 100,
+      notes: 'Test production plan',
     },
     dimensions: {
       widthMin: 100,
@@ -212,20 +224,20 @@ describe('Configurator Integration Tests', () => {
           {
             id: 'opt-size',
             name: 'Size',
-            type: 'select',
+            type: 'dropdown',
             required: true,
             values: [
-              { value: 'small', label: 'Small' },
-              { value: 'large', label: 'Large' },
+              { id: 'size-small', value: 'small', label: 'Small' },
+              { id: 'size-large', value: 'large', label: 'Large' },
             ],
           },
           {
             id: 'opt-premium',
             name: 'Premium Features',
-            type: 'select',
+            type: 'dropdown',
             required: false,
             values: [
-              { value: 'gold', label: 'Gold Foil' },
+              { id: 'premium-gold', value: 'gold', label: 'Gold Foil' },
             ],
             rules: [
               {
@@ -305,6 +317,7 @@ describe('Configurator Integration Tests', () => {
         pricing: {
           type: 'per_sqm',
           basePrice: 50,
+          priceBreaks: [],
         },
       };
 
@@ -406,6 +419,7 @@ describe('Configurator Integration Tests', () => {
         pricing: {
           type: 'custom',
           basePrice: 0,
+          priceBreaks: [],
           formula: 'AREA * 100 + QTY * 10',
         },
       };

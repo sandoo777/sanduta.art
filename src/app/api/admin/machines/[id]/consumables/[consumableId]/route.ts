@@ -22,7 +22,7 @@ const updateConsumableSchema = z.object({
 // PATCH /api/admin/machines/[id]/consumables/[consumableId] - Update a consumable
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string; consumableId: string } }
+  { params }: { params: Promise<{id: string; consumableId: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -30,7 +30,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { consumableId } = params;
+    const { consumableId } = await params;
     const body = await request.json();
     const validatedData = updateConsumableSchema.parse(body);
 
@@ -51,7 +51,7 @@ export async function PATCH(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            salePrice: true,
           },
         },
       },
@@ -64,12 +64,12 @@ export async function PATCH(
       consumptionPerJob: consumable.consumptionPerJob ? Number(consumable.consumptionPerJob) : null,
       material: {
         ...consumable.material,
-        pricePerUnit: consumable.material.pricePerUnit ? Number(consumable.material.pricePerUnit) : null,
+        salePrice: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
       },
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors }, { status: 400 });
+      return NextResponse.json({ error: error.issues }, { status: 400 });
     }
     console.error('Error updating consumable:', error);
     return NextResponse.json({ error: 'Failed to update consumable' }, { status: 500 });
@@ -78,8 +78,8 @@ export async function PATCH(
 
 // DELETE /api/admin/machines/[id]/consumables/[consumableId] - Delete a consumable
 export async function DELETE(
-  request: NextRequest,
-  { params }: { params: { id: string; consumableId: string } }
+  _request: NextRequest,
+  { params }: { params: Promise<{id: string; consumableId: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -87,7 +87,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { consumableId } = params;
+    const { consumableId } = await params;
 
     await prisma.equipmentConsumable.delete({
       where: { id: consumableId },

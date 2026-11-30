@@ -10,35 +10,44 @@ import {
   DefaultValues,
 } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ZodSchema } from 'zod';
+import type { ZodSchema, ZodType } from 'zod';
 
-export interface FormProps<TFieldValues extends FieldValues> {
+export interface FormProps<
+  TFieldValues extends FieldValues,
+  TTransformedValues extends FieldValues = TFieldValues,
+> {
   children: React.ReactNode;
-  onSubmit: SubmitHandler<TFieldValues>;
+  onSubmit: SubmitHandler<TTransformedValues>;
   schema?: ZodSchema<TFieldValues>;
   defaultValues?: DefaultValues<TFieldValues>;
   className?: string;
-  methods?: UseFormReturn<TFieldValues>;
-  form?: UseFormReturn<TFieldValues>; // Alias pentru methods
+  methods?: UseFormReturn<TFieldValues, unknown, TTransformedValues>;
+  form?: UseFormReturn<TFieldValues, unknown, TTransformedValues>;
 }
 
-export function Form<TFieldValues extends FieldValues>({
+export function Form<
+  TFieldValues extends FieldValues,
+  TTransformedValues extends FieldValues = TFieldValues,
+>({
   children,
   onSubmit,
   schema,
   defaultValues,
   className = '',
   methods: externalMethods,
-  form, // Alias pentru methods
-}: FormProps<TFieldValues>) {
-  // Folosim metodele externe dacă sunt furnizate, altfel creăm propriile metode
+  form,
+}: FormProps<TFieldValues, TTransformedValues>) {
   const internalMethods = useForm<TFieldValues>({
-    resolver: schema ? zodResolver(schema) : undefined,
+    resolver: schema ? zodResolver(schema as ZodType<TFieldValues>) : undefined,
     defaultValues,
     mode: 'onBlur',
   });
 
-  const methods = form || externalMethods || internalMethods;
+  const methods = (form ?? externalMethods ?? internalMethods) as UseFormReturn<
+    TFieldValues,
+    unknown,
+    TTransformedValues
+  >;
 
   return (
     <FormProvider {...methods}>
@@ -53,10 +62,7 @@ export function Form<TFieldValues extends FieldValues>({
   );
 }
 
-// Hook pentru acces ușor la form context
 export { useFormContext, useWatch } from 'react-hook-form';
-
-// Re-export field helpers for compatibility with imports from ui/form.
 export { FormField } from './FormField';
 export { FormLabel } from './FormLabel';
 export { FormMessage } from './FormMessage';

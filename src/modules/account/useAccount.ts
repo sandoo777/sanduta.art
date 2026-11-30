@@ -19,13 +19,13 @@ export interface OrderItem extends OrderItemBase {
   thumbnail?: string;
 }
 
-export interface Order extends OrderBase {
+export type Order = Omit<OrderBase, 'deliveryMethod' | 'trackingNumber'> & {
   orderNumber: string;
   deliveryAddress?: string;
-  deliveryMethod?: string;
-  trackingNumber?: string;
+  deliveryMethod: string | null;
+  trackingNumber: string | null;
   items: OrderItem[];
-}
+};
 
 export interface Project {
   id: string;

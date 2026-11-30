@@ -54,7 +54,7 @@ export async function GET(_req: NextRequest) {
  * GET /api/admin/settings/roles/[roleId]
  * Obține detaliile unui rol specific
  */
-export async function getRoleDetails(role: UserRole) {
+async function getRoleDetails(role: UserRole) {
   return {
     id: role,
     name: role,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { paynetClient } from '@/lib/paynet';
 import { logger } from '@/lib/logger';
+import { applyOrderStatusTransition } from '@/lib/order-status-transitions';
 
 export const dynamic = 'force-dynamic';
 
@@ -118,12 +119,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    await prisma.$transaction([
-      prisma.order.update({
-        where: { id: order_id },
-        data: { paymentStatus, status: orderStatus },
-      }),
-      prisma.orderTimeline.create({
+    await prisma.$transaction(async (tx) => {
+      await applyOrderStatusTransition({
+        orderId: order_id,
+        nextStatus: orderStatus,
+        paymentStatus,
+        tx,
+      });
+
+      await tx.orderTimeline.create({
         data: {
           orderId: order_id,
           eventType: 'payment_update',
@@ -135,8 +139,8 @@ export async function POST(request: NextRequest) {
             rawStatus: status,
           },
         },
-      }),
-    ]);
+      });
+    });
 
     await prisma.$executeRaw`
       UPDATE webhook_events

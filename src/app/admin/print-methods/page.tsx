@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Search, Plus } from "lucide-react";
 import { Card, CardContent } from '@/components/ui/Card';
@@ -17,14 +17,27 @@ export default function PrintMethodsPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const { getPrintMethods, createPrintMethod, deletePrintMethod, isLoading } = usePrintMethods();
 
-  useEffect(() => {
-    loadPrintMethods();
-  }, []);
-
-  const loadPrintMethods = async () => {
+  const loadPrintMethods = useCallback(async () => {
     const data = await getPrintMethods();
     setPrintMethods(data);
-  };
+  }, [getPrintMethods]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const fetchPrintMethods = async () => {
+      const data = await getPrintMethods();
+      if (!cancelled) {
+        setPrintMethods(data);
+      }
+    };
+
+    void fetchPrintMethods();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getPrintMethods]);
 
   // Filter print methods
   const filteredMethods = useMemo(() => {

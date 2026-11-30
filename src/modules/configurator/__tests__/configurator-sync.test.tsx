@@ -1,4 +1,5 @@
 ﻿import React from 'react';
+import { Prisma } from '@prisma/client';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { mapProductToConfigurator } from '@/lib/products/mapProductToConfigurator';
@@ -25,7 +26,7 @@ const basePrismaProduct = {
   description: 'Poster de test',
   descriptionShort: 'Poster premium',
   type: 'STANDARD',
-  price: 120,
+  price: new Prisma.Decimal('120'),
   categoryId: 'cat-1',
   active: true,
   metaTitle: null,
@@ -80,19 +81,42 @@ const basePrismaProduct = {
       id: 'rel-mat',
       productId: 'prod-standard',
       materialId: 'mat-1',
-      priceModifier: 5,
+      priceModifier: new Prisma.Decimal('5'),
       createdAt: new Date(),
       material: {
         id: 'mat-1',
         name: 'PVC premium',
+        categoryId: 'cat-material',
+        consumptionType: 'AREA_BASED',
         sku: 'PVC-01',
         unit: 'm2',
         stock: 100,
         minStock: 5,
-        costPerUnit: 30,
         notes: JSON.stringify({ maxWidth: 250, unit: 'cm' }),
+        active: true,
+        isTemplate: false,
+        purchasePrice: new Prisma.Decimal('30'),
+        salePrice: new Prisma.Decimal('35'),
+        salePriceMode: 'amount',
+        wastePercent: 0,
         createdAt: new Date(),
         updatedAt: new Date(),
+        properties: null,
+        materialType: null,
+        primarySupplierId: null,
+        formatId: null,
+        thickness: null,
+        density: null,
+        salePricePercent: null,
+        finishType: null,
+        packagingLabel: null,
+        packagingQty: null,
+        packagingPrice: null,
+        consumptionRate: null,
+        colorName: null,
+        colorCode: null,
+        thumbnailUrl: null,
+        macroTextureUrl: null,
       },
     },
   ],
@@ -106,7 +130,8 @@ const basePrismaProduct = {
         id: 'pm-1',
         name: 'Digital UV',
         type: 'Digital',
-        costPerM2: 18,
+        baseCost: new Prisma.Decimal('18'),
+        costPerM2: new Prisma.Decimal('18'),
         costPerSheet: null,
         speed: null,
         maxWidth: 2500,
@@ -116,6 +141,18 @@ const basePrismaProduct = {
         materialIds: ['mat-1'],
         createdAt: new Date(),
         updatedAt: new Date(),
+        isOutsourced: false,
+        costFurnizorPerM2: null,
+        costFurnizorPerUnit: null,
+        termenFurnizor: null,
+        markup: null,
+        colorMode: null,
+        compatibleMaterials: [],
+        compatibleEquipment: [],
+        consumables: [],
+        productionJobs: [],
+        productPrintMethods: [],
+        defaultProducts: [],
       },
     },
   ],
@@ -124,15 +161,15 @@ const basePrismaProduct = {
       id: 'rel-fin',
       productId: 'prod-standard',
       finishingId: 'fin-1',
-      priceModifier: 3,
+      priceModifier: new Prisma.Decimal('3'),
       createdAt: new Date(),
       finishing: {
         id: 'fin-1',
         name: 'Laminare lucioasa',
         type: 'Laminare',
-        costFix: 15,
-        costPerUnit: 1,
-        costPerM2: 5,
+        costFix: new Prisma.Decimal('15'),
+        costPerUnit: new Prisma.Decimal('1'),
+        costPerM2: new Prisma.Decimal('5'),
         timeSeconds: 60,
         compatibleMaterialIds: ['mat-1'],
         compatiblePrintMethodIds: ['pm-1'],
@@ -140,13 +177,33 @@ const basePrismaProduct = {
         active: true,
         createdAt: new Date(),
         updatedAt: new Date(),
+        productFinishing: [],
       },
     },
   ],
-} as const;
+} as unknown as Prisma.ProductGetPayload<{
+  include: {
+    images: true;
+    materials: {
+      include: {
+        material: true;
+      };
+    };
+    printMethods: {
+      include: {
+        printMethod: true;
+      };
+    };
+    finishing: {
+      include: {
+        finishing: true;
+      };
+    };
+  };
+}>;
 
 function buildConfiguratorProduct(overrides: Partial<ConfiguratorProduct> = {}): ConfiguratorProduct {
-  const mapped = mapProductToConfigurator(basePrismaProduct as unknown);
+  const mapped = mapProductToConfigurator(basePrismaProduct);
   return {
     ...mapped,
     ...overrides,
@@ -166,11 +223,11 @@ describe('Configurator sync pipeline', () => {
       finishingIds: product.finishing.slice(0, 1).map((item) => item.id),
       options: { color: 'alb' },
       dimension: { width: 50, height: 70, unit: 'cm' },
-    };
+    } as ConfiguratorSelections;
   });
 
   it('Produs standard -> mapare completa pentru configurator', () => {
-    const mapped = mapProductToConfigurator(basePrismaProduct as unknown);
+    const mapped = mapProductToConfigurator(basePrismaProduct);
     expect(mapped.name).toBe('Poster Standard');
     expect(mapped.options).toHaveLength(1);
     expect(mapped.materials[0]?.name).toBe('PVC premium');
@@ -178,14 +235,17 @@ describe('Configurator sync pipeline', () => {
   });
 
   it('Produs configurabil -> dimensiunile limiteaza materialele disponibile', () => {
-    const constrainedSelections = { ...selections, dimension: { width: 400, height: 300, unit: 'cm' } };
+    const constrainedSelections = {
+      ...selections,
+      dimension: { width: 400, height: 300, unit: 'cm' as const },
+    } as ConfiguratorSelections;
     const result = filterMaterialsByProduct(product, constrainedSelections);
     expect(result.materials).toHaveLength(0);
     expect(result.issues[0]).toMatch(/nu este compatibil/);
   });
 
   it('Price breaks -> totalul scade corespunzator cantitatii', () => {
-    const highQuantity = { ...selections, quantity: 150 };
+    const highQuantity = { ...selections, quantity: 150 } as ConfiguratorSelections;
     const summary = calculateProductPrice(product, highQuantity);
     expect(summary.appliedPriceBreak?.minQuantity).toBe(100);
     expect(summary.base).toBeLessThan(120 * 150);
@@ -209,7 +269,10 @@ describe('Configurator sync pipeline', () => {
   });
 
   it('Finisaje -> adauga cost suplimentar in total', () => {
-    const withoutFinishing = calculateProductPrice(product, { ...selections, finishingIds: [] });
+    const withoutFinishing = calculateProductPrice(product, {
+      ...selections,
+      finishingIds: [],
+    } as ConfiguratorSelections);
     const withFinishing = calculateProductPrice(product, selections, {
       finishing: product.finishing,
     });
@@ -217,7 +280,11 @@ describe('Configurator sync pipeline', () => {
   });
 
   it('Metode tiparire -> filtreaza dupa material si dimensiuni', () => {
-    const filtered = filterPrintMethodsByProduct(product, { ...selections, materialId: 'alt-material' });
+    const filtered = filterPrintMethodsByProduct(product, {
+      ...selections,
+      materialId: 'alt-material',
+      dimension: { ...selections.dimension, width: 400, height: 300, unit: 'cm' },
+    } as ConfiguratorSelections);
     expect(filtered.printMethods).toHaveLength(0);
   });
 
@@ -240,6 +307,6 @@ describe('Configurator sync pipeline', () => {
 
     expect(screen.getAllByText('Poster Standard').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Total/).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: /Adauga in cos/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Adaug|Add to cart/i })).toBeEnabled();
   });
 });

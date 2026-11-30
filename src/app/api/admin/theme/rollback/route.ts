@@ -12,7 +12,7 @@ export async function POST(_req: NextRequest) {
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
 
-    const body = await req.json();
+    const body = await _req.json();
     const { versionId } = body as { versionId: string };
 
     if (!versionId) {
@@ -25,7 +25,7 @@ export async function POST(_req: NextRequest) {
     });
 
     // Obține versiunea backup
-    const backup = await prisma.setting.findFirst({
+    const backup = await prisma.systemSetting.findFirst({
       where: { key: versionId },
     });
 
@@ -34,12 +34,12 @@ export async function POST(_req: NextRequest) {
     }
 
     // Creează backup al versiunii curente înainte de rollback
-    const current = await prisma.setting.findFirst({
+    const current = await prisma.systemSetting.findFirst({
       where: { key: 'theme_published' },
     });
 
     if (current) {
-      await prisma.setting.create({
+      await prisma.systemSetting.create({
         data: {
           key: `theme_backup_before_rollback_${Date.now()}`,
           value: current.value,
@@ -48,7 +48,7 @@ export async function POST(_req: NextRequest) {
     }
 
     // Aplică rollback
-    const rolled = await prisma.setting.upsert({
+    const rolled = await prisma.systemSetting.upsert({
       where: {
         key: 'theme_published',
       },
@@ -58,12 +58,11 @@ export async function POST(_req: NextRequest) {
       },
       update: {
         value: backup.value,
-        updatedAt: new Date(),
       },
     });
 
     // Actualizează și draft-ul cu versiunea rollback
-    await prisma.setting.upsert({
+    await prisma.systemSetting.upsert({
       where: {
         key: 'theme_draft',
       },
@@ -73,7 +72,6 @@ export async function POST(_req: NextRequest) {
       },
       update: {
         value: backup.value,
-        updatedAt: new Date(),
       },
     });
 
@@ -84,7 +82,7 @@ export async function POST(_req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      theme: rolled.value,
+      theme: JSON.parse(rolled.value),
       version: 'published',
       rolledBackFrom: versionId,
       updatedAt: rolled.updatedAt,

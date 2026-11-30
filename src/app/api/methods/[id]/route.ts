@@ -28,8 +28,8 @@ export async function GET(
     const method = await prisma.printMethod.findUnique({
       where: { id },
       include: {
-        materials: true,
-        equipment: true,
+        compatibleMaterials: true,
+        compatibleEquipment: true,
       },
     });
 
@@ -94,15 +94,15 @@ export async function PUT(
         ...(data.colorMode !== undefined ? { colorMode: data.colorMode } : {}),
         ...(data.active !== undefined ? { active: data.active } : {}),
         ...(data.materials !== undefined
-          ? { materials: { set: data.materials.map((materialId) => ({ id: materialId })) } }
+          ? { compatibleMaterials: { set: data.materials.map((materialId) => ({ id: materialId })) } }
           : {}),
         ...(data.equipment !== undefined
-          ? { equipment: { set: data.equipment.map((equipmentId) => ({ id: equipmentId })) } }
+          ? { compatibleEquipment: { set: data.equipment.map((equipmentId) => ({ id: equipmentId })) } }
           : {}),
       },
       include: {
-        materials: true,
-        equipment: true,
+        compatibleMaterials: true,
+        compatibleEquipment: true,
       },
     });
 

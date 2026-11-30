@@ -252,7 +252,7 @@ export default function ThemeCustomizerPage() {
       } else {
         alert('❌ Failed to save theme');
       }
-    } catch (_error) {
+    } catch (error) {
       console.error('Failed to save theme:', _error);
       alert('❌ Failed to save theme');
     } finally {
@@ -279,7 +279,7 @@ export default function ThemeCustomizerPage() {
           } else {
             alert('❌ Failed to publish theme');
           }
-        } catch (_error) {
+        } catch (error) {
           console.error('Failed to publish theme:', _error);
           alert('❌ Failed to publish theme');
         } finally {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireRole } from '@/lib/auth-helpers';
+import { Prisma } from '@prisma/client';
 
 export type MaterialPropertyListType = 'finishes' | 'colors' | 'textures';
 
@@ -45,27 +46,55 @@ function parseListSetting(raw: string | null | undefined): MaterialPropertyListI
       return [];
     }
 
-    const items = parsed
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object') return null;
-        const item = entry as Record<string, unknown>;
-        const value = typeof item.value === 'string' ? normalizeValue(item.value) : '';
-        if (!value) return null;
-        return {
-          id: typeof item.id === 'string' ? item.id : `item-${Math.random().toString(36).slice(2, 11)}`,
-          value,
-          enabled: item.enabled === false ? false : true,
-          usageCount: typeof item.usageCount === 'number' ? item.usageCount : 0,
-          createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
-          updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
-        } satisfies MaterialPropertyListItem;
-      })
-      .filter((entry): entry is MaterialPropertyListItem => Boolean(entry));
+    const items: MaterialPropertyListItem[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+
+      const item = entry as Record<string, unknown>;
+      const value = typeof item.value === 'string' ? normalizeValue(item.value) : '';
+      if (!value) continue;
+
+      items.push({
+        id: typeof item.id === 'string' ? item.id : `item-${Math.random().toString(36).slice(2, 11)}`,
+        value,
+        enabled: item.enabled === false ? false : true,
+        usageCount: typeof item.usageCount === 'number' ? item.usageCount : 0,
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+      });
+    }
 
     return items;
   } catch {
     return [];
   }
+}
+
+function toInputJsonValue(value: unknown): Prisma.InputJsonValue | null {
+  if (value === null) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const arr = value.map((item) => toInputJsonValue(item) as Prisma.InputJsonValue);
+    return arr as Prisma.InputJsonArray;
+  }
+
+  if (value && typeof value === 'object') {
+    const obj: Record<string, Prisma.InputJsonValue> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const converted = toInputJsonValue(item);
+      obj[key] = converted as Prisma.InputJsonValue;
+    }
+    return obj as Prisma.InputJsonObject;
+  }
+
+  return null;
+}
+
+function isInputJsonObject(value: Prisma.InputJsonValue | null): value is Prisma.InputJsonObject {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 async function ensureDefaultSettings() {
@@ -242,9 +271,11 @@ export async function PATCH(request: NextRequest) {
 
           if (properties.texture === nextItem.value) {
             properties.texture = newValue;
+            const jsonProperties = toInputJsonValue(properties);
+            if (!isInputJsonObject(jsonProperties)) continue;
             await prisma.material.update({
               where: { id: material.id },
-              data: { properties },
+              data: { properties: jsonProperties },
             });
           }
         }

@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { UsageUnit } from "@prisma/client";
+import { MaterialUnit } from "@prisma/client";
 import {
   calculateMaterialUsage,
   MaterialConsumptionError,
@@ -36,11 +36,28 @@ let testOrder: Order;
 let testJob: ProductionJob;
 let sheetMaterial: Material;
 let rollMaterial: Material;
+let materialCategoryId: string;
 
 const UNIQUE_PREFIX = `t8-${Date.now()}`;
 
 describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", () => {
   beforeAll(async () => {
+    const category = await prisma.materialCategory.upsert({
+      where: { name: "Material Usage Test" },
+      update: {},
+      create: {
+        name: "Material Usage Test",
+        active: true,
+        requiresThickness: false,
+        requiresDensity: false,
+        requiresPricePerSqm: false,
+        requiresPricePerMeter: false,
+        requiresPricePerUnit: false,
+        requiresWastePercent: false,
+      },
+    });
+    materialCategoryId = category.id;
+
     testOrder = await prisma.order.create({
       data: {
         customerName: "T8 Test Customer",
@@ -60,9 +77,9 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
     sheetMaterial = await prisma.material.create({
       data: {
         name: `${UNIQUE_PREFIX} Sheet PVC`,
-        category: "sheet",
+        category: { connect: { id: materialCategoryId } },
         unit: "m2",
-        pricePerSqm: 12.5,
+        salePrice: 12.5,
         wastePercent: 10,
         stock: 50,
         active: true,
@@ -72,9 +89,9 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
     rollMaterial = await prisma.material.create({
       data: {
         name: `${UNIQUE_PREFIX} Roll Banner`,
-        category: "roll",
-        unit: "m",
-        pricePerMeter: 7,
+        category: { connect: { id: materialCategoryId } },
+        unit: "meter",
+        salePrice: 7,
         wastePercent: 5,
         stock: 100,
         active: true,
@@ -99,13 +116,13 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
         materialId: sheetMaterial.id,
         jobId: testJob.id,
         quantity: 2,
-        unit: UsageUnit.sqm,
+        unit: MaterialUnit.m2,
         wastePercent: 10,
         totalUsed: 2.2,
       },
     });
 
-    expect(usage.unit).toBe(UsageUnit.sqm);
+    expect(usage.unit).toBe(MaterialUnit.m2);
     expect(usage.wastePercent).toBe(10);
     expect(usage.totalUsed).toBeCloseTo(2.2, 5);
     expect(usage.quantity).toBe(2);
@@ -123,7 +140,7 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
       },
     });
     // 'unit' is the DEFAULT in the schema
-    expect(usage.unit).toBe(UsageUnit.unit);
+    expect(usage.unit).toBe(MaterialUnit.unit);
   });
 
   it("creates MaterialUsage with unit=meter", async () => {
@@ -132,12 +149,12 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
         materialId: rollMaterial.id,
         jobId: testJob.id,
         quantity: 8,
-        unit: UsageUnit.meter,
+        unit: MaterialUnit.meter,
         wastePercent: 5,
         totalUsed: 8.4,
       },
     });
-    expect(usage.unit).toBe(UsageUnit.meter);
+    expect(usage.unit).toBe(MaterialUnit.meter);
     expect(usage.totalUsed).toBeCloseTo(8.4, 5);
   });
 
@@ -153,7 +170,7 @@ describeDB("MaterialUsage — schema fields (unit / wastePercent / totalUsed)", 
     expect(materialWithUsage!.consumption.length).toBeGreaterThan(0);
 
     const first = materialWithUsage!.consumption[0];
-    expect(first.unit).toBe(UsageUnit.sqm);
+    expect(first.unit).toBe(MaterialUnit.m2);
     expect(first.wastePercent).toBe(10);
   });
 });
@@ -177,9 +194,9 @@ describeDB("calculateMaterialUsage + DB — full COMPLETED flow simulation", () 
     flowMaterial = await prisma.material.create({
       data: {
         name: `${UNIQUE_PREFIX} Rigid Board`,
-        category: "rigid",
+        category: { connect: { id: materialCategoryId } },
         unit: "m2",
-        pricePerSqm: 30,
+        salePrice: 30,
         wastePercent: 8,
         stock: 20,
         active: true,
@@ -210,16 +227,15 @@ describeDB("calculateMaterialUsage + DB — full COMPLETED flow simulation", () 
         id: flowMaterial.id,
         name: flowMaterial.name,
         active: flowMaterial.active,
-        category: flowMaterial.category,
+        consumptionType: 'AREA_BASED',
+        unit: flowMaterial.unit,
         wastePercent: flowMaterial.wastePercent,
-        pricePerSqm: flowMaterial.pricePerSqm,
-        pricePerMeter: flowMaterial.pricePerMeter,
-        pricePerUnit: flowMaterial.pricePerUnit,
+        salePrice: Number(flowMaterial.salePrice ?? 30),
         stock: flowMaterial.stock,
       }
     );
 
-    expect(result.usageUnit).toBe(UsageUnit.sqm);
+    expect(result.usageUnit).toBe(MaterialUnit.m2);
     expect(result.quantity).toBe(5);
     expect(result.wastePercent).toBe(8);
     expect(result.totalUsed).toBeCloseTo(5.4, 5); // 5 × 1.08
@@ -236,11 +252,10 @@ describeDB("calculateMaterialUsage + DB — full COMPLETED flow simulation", () 
         id: flowMaterial.id,
         name: flowMaterial.name,
         active: flowMaterial.active,
-        category: flowMaterial.category,
+        consumptionType: 'AREA_BASED',
+        unit: flowMaterial.unit,
         wastePercent: flowMaterial.wastePercent,
-        pricePerSqm: flowMaterial.pricePerSqm,
-        pricePerMeter: flowMaterial.pricePerMeter,
-        pricePerUnit: flowMaterial.pricePerUnit,
+        salePrice: Number(flowMaterial.salePrice ?? 30),
         stock: flowMaterial.stock,
       }
     );
@@ -263,7 +278,7 @@ describeDB("calculateMaterialUsage + DB — full COMPLETED flow simulation", () 
       }),
     ]);
 
-    expect(usage.unit).toBe(UsageUnit.sqm);
+    expect(usage.unit).toBe(MaterialUnit.m2);
     expect(usage.wastePercent).toBe(8);
     expect(usage.totalUsed).toBeCloseTo(5.4, 5);
     expect(updatedMaterial.stock).toBeCloseTo(stockBefore - 5.4, 2);
@@ -290,7 +305,7 @@ describeDB("calculateMaterialUsage + DB — full COMPLETED flow simulation", () 
           materialId: flowMaterial.id,
           jobId: flowJob.id,
           quantity: 5,
-          unit: UsageUnit.sqm,
+          unit: MaterialUnit.m2,
           wastePercent: 8,
           totalUsed: 5.4,
         },
@@ -317,9 +332,9 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
     agMaterial = await prisma.material.create({
       data: {
         name: `${UNIQUE_PREFIX} Textile Banner`,
-        category: "textile",
-        unit: "m",
-        pricePerMeter: 18,
+        category: { connect: { id: materialCategoryId } },
+        unit: "meter",
+        salePrice: 18,
         wastePercent: 7,
         stock: 200,
         active: true,
@@ -350,7 +365,7 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
         materialId: agMaterial.id,
         jobId: agJob.id,
         quantity: 10,
-        unit: UsageUnit.meter,
+        unit: MaterialUnit.meter,
         wastePercent: 7,
         totalUsed: 10.7,
       },
@@ -365,7 +380,7 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
   });
 
   it("fetches order with productionJobs.materialUsages.material via JOIN", async () => {
-    const order = await prisma.order.findUnique({
+    const order = (await prisma.order.findUnique({
       where: { id: agOrder.id },
       include: {
         productionJobs: {
@@ -377,9 +392,8 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
                     id: true,
                     name: true,
                     category: true,
-                    pricePerSqm: true,
-                    pricePerMeter: true,
-                    pricePerUnit: true,
+                    salePrice: true,
+                    unit: true,
                   },
                 },
               },
@@ -387,7 +401,7 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
           },
         },
       },
-    });
+    })) as any;
 
     expect(order).not.toBeNull();
     expect(order!.productionJobs.length).toBe(1);
@@ -396,17 +410,17 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
     expect(job.materialUsages.length).toBe(1);
 
     const usage = job.materialUsages[0];
-    expect(usage.unit).toBe(UsageUnit.meter);
+    expect(usage.unit).toBe(MaterialUnit.meter);
     expect(usage.quantity).toBe(10);
     expect(usage.wastePercent).toBe(7);
     expect(usage.totalUsed).toBeCloseTo(10.7, 5);
     expect(usage.material.name).toContain("Textile Banner");
-    expect(usage.material.pricePerMeter).toBe(18);
+    expect(usage.material.salePrice).toBe(18);
   });
 
   it("aggregated material cost is computed correctly from client-side formula", async () => {
     // This replicates the aggregateOrderMaterials() logic from OrdersList.tsx
-    const order = await prisma.order.findUnique({
+    const order = (await prisma.order.findUnique({
       where: { id: agOrder.id },
       include: {
         productionJobs: {
@@ -415,9 +429,8 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
               include: {
                 material: {
                   select: {
-                    pricePerSqm: true,
-                    pricePerMeter: true,
-                    pricePerUnit: true,
+                    salePrice: true,
+                    unit: true,
                   },
                 },
               },
@@ -425,19 +438,14 @@ describeDB("Orders API — materialUsages aggregation via JOIN", () => {
           },
         },
       },
-    });
+    })) as any;
 
     const allUsages = order!.productionJobs.flatMap(
       (j) => j.materialUsages
     );
 
-    const totalCost = allUsages.reduce((sum, u) => {
-      const price =
-        u.unit === "sqm"
-          ? u.material.pricePerSqm
-          : u.unit === "meter"
-          ? u.material.pricePerMeter
-          : u.material.pricePerUnit;
+    const totalCost = allUsages.reduce((sum: number, u: any) => {
+      const price = u.material.salePrice ?? 0;
       return sum + (price != null ? u.totalUsed * price : 0);
     }, 0);
 
@@ -455,9 +463,9 @@ describeDB("calculateMaterialUsage — error guards with real Prisma objects", (
     inactiveMaterial = await prisma.material.create({
       data: {
         name: `${UNIQUE_PREFIX} Inactive Mat`,
-        category: "sheet",
+        category: { connect: { id: materialCategoryId } },
         unit: "m2",
-        pricePerSqm: 10,
+        salePrice: 10,
         active: false,
         stock: 0,
       },
@@ -476,11 +484,10 @@ describeDB("calculateMaterialUsage — error guards with real Prisma objects", (
           id: inactiveMaterial.id,
           name: inactiveMaterial.name,
           active: inactiveMaterial.active,
-          category: inactiveMaterial.category,
+          consumptionType: 'AREA_BASED',
+          unit: inactiveMaterial.unit,
           wastePercent: inactiveMaterial.wastePercent,
-          pricePerSqm: inactiveMaterial.pricePerSqm,
-          pricePerMeter: inactiveMaterial.pricePerMeter,
-          pricePerUnit: inactiveMaterial.pricePerUnit,
+          salePrice: Number(inactiveMaterial.salePrice ?? 10),
           stock: inactiveMaterial.stock,
         }
       )
@@ -495,11 +502,10 @@ describeDB("calculateMaterialUsage — error guards with real Prisma objects", (
           id: inactiveMaterial.id,
           name: "Active Mat",
           active: true,
-          category: "sheet",
+          consumptionType: 'AREA_BASED',
+          unit: "m2",
           wastePercent: 0,
-          pricePerSqm: 10,
-          pricePerMeter: null,
-          pricePerUnit: null,
+          salePrice: 10,
           stock: 100,
         }
       )

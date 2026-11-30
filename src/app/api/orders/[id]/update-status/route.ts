@@ -4,12 +4,17 @@ import { authOptions } from '@/modules/auth/nextauth';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 import { sendOrderStatusUpdateEmail } from '@/lib/email';
+import { applyOrderStatusTransition, canTransitionOrderStatus } from '@/lib/order-status-transitions';
+import { OrderStatus } from '@prisma/client';
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
+    const resolvedParams = await params;
+    const orderId = resolvedParams.id;
+
     // 1. Authentication check
     const session = await getServerSession(authOptions);
     if (!session?.user) {
@@ -47,7 +52,7 @@ export async function POST(
     }
 
     logger.info('API:UpdateOrderStatus', 'Updating order status', {
-      orderId: params.id,
+      orderId,
       newStatus: status,
       userId: session.user.id,
       note,
@@ -55,13 +60,14 @@ export async function POST(
 
     // 5. Fetch order to get customer details
     const existingOrder = await prisma.order.findUnique({
-      where: { id: params.id },
+      where: { id: orderId },
       select: {
         id: true,
         orderNumber: true,
         customerName: true,
         customerEmail: true,
         status: true,
+        paymentStatus: true,
         trackingNumber: true,
       },
     });
@@ -70,13 +76,21 @@ export async function POST(
       return createErrorResponse('Order not found', 404);
     }
 
+    if (status !== existingOrder.status && !canTransitionOrderStatus(existingOrder.status, status as OrderStatus, existingOrder.paymentStatus)) {
+      return createErrorResponse(`Invalid transition from ${existingOrder.status} to ${status}`, 400);
+    }
+
     // 6. Update order status in transaction
     const updatedOrder = await prisma.$transaction(async (tx) => {
-      // Update order
+      await applyOrderStatusTransition({
+        orderId,
+        nextStatus: status as OrderStatus,
+        tx,
+      });
+
       const order = await tx.order.update({
-        where: { id: params.id },
+        where: { id: orderId },
         data: {
-          status,
           updatedAt: new Date(),
         },
         include: {
@@ -91,7 +105,7 @@ export async function POST(
       // Add timeline entry (if you have a timeline/history table)
       // await tx.orderTimeline.create({
       //   data: {
-      //     orderId: params.id,
+      //     orderId: (await params).id,
       //     type: 'STATUS_CHANGED',
       //     description: `Status changed to ${status}`,
       //     userId: session.user.id,
@@ -103,7 +117,7 @@ export async function POST(
       if (note) {
         // await tx.orderNote.create({
         //   data: {
-        //     orderId: params.id,
+        //     orderId: (await params).id,
         //     note,
         //     userId: session.user.id,
         //   },
@@ -120,7 +134,7 @@ export async function POST(
     if (shouldNotify) {
       sendOrderStatusUpdateEmail({
         orderId: updatedOrder.id,
-        orderNumber: updatedOrder.orderNumber,
+        orderNumber: updatedOrder.orderNumber ?? updatedOrder.id,
         customerName: existingOrder.customerName,
         customerEmail: existingOrder.customerEmail,
         status: status,
@@ -128,14 +142,14 @@ export async function POST(
       }).catch((error) => {
         // Log error but don't fail the request
         logger.error('API:UpdateOrderStatus', 'Failed to send status email', {
-          orderId: params.id,
+          orderId,
           error: error instanceof Error ? error.message : 'Unknown error',
         });
       });
     }
 
     logger.info('API:UpdateOrderStatus', 'Order status updated successfully', {
-      orderId: params.id,
+      orderId,
       newStatus: status,
     });
 

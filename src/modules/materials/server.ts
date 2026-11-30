@@ -1,4 +1,4 @@
-import { MaterialUnit, Prisma } from '@prisma/client';
+import { MaterialConsumptionType, MaterialType, MaterialUnit, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 
 export const MATERIAL_API_TAG = 'API:Materials';
@@ -8,41 +8,180 @@ export const MATERIAL_CATEGORIES = ['sheet', 'roll', 'rigid', 'paper', 'vinyl', 
 export type MaterialCategoryValue = (typeof MATERIAL_CATEGORIES)[number];
 
 export interface MaterialMutationInput {
-  name?: unknown;
-  category?: unknown;
-  categoryId?: unknown;
-  thickness?: unknown;
-  density?: unknown;
-  purchasePrice?: unknown;
-  salePrice?: unknown;
-  salePriceMode?: unknown;
-  salePricePercent?: unknown;
-  pricePerSqm?: unknown;
-  pricePerMeter?: unknown;
-  pricePerUnit?: unknown;
-  wastePercent?: unknown;
-  active?: unknown;
-  sku?: unknown;
-  unit?: unknown;
-  stock?: unknown;
-  minStock?: unknown;
-  notes?: unknown;
-  printMethodIds?: unknown;
-  compatibleMethods?: unknown;
+  name?: string | null;
+  category?: string | null;
+  categoryId?: string | null;
+  thickness?: number | string | null;
+  density?: number | string | null;
+  purchasePrice?: number | string | null;
+  salePrice?: number | string | null;
+  salePriceMode?: 'amount' | 'percent' | null;
+  salePricePercent?: number | string | null;
+  pricePerSqm?: number | string | null;
+  pricePerMeter?: number | string | null;
+  pricePerUnit?: number | string | null;
+  wastePercent?: number | string | null;
+  active?: boolean | null;
+  sku?: string | null;
+  unit?: MaterialUnit | string | null;
+  stock?: number | string | null;
+  minStock?: number | string | null;
+  notes?: string | null;
+  materialType?: MaterialType | string | null;
+  consumptionType?: MaterialConsumptionType | 'AREA_BASED' | 'DIRECT' | null;
+  width_mm?: number | string | null;
+  height_mm?: number | string | null;
+  isTemplate?: boolean | null;
+  consumptionRate?: number | string | null;
+  properties?: Prisma.InputJsonValue | null;
+  printMethodIds?: string[] | null;
+  compatibleMethods?: string[] | null;
+  finishType?: string | null;
+  formatId?: string | null;
+  formatName?: string | null;
+  colorName?: string | null;
+  colorCode?: string | null;
+  thumbnailUrl?: string | null;
+  macroTextureUrl?: string | null;
+  primarySupplierId?: string | null;
 }
+
+type MaterialPreviewError = {
+  field: string;
+  message: string;
+};
 
 export class MaterialApiValidationError extends Error {
   status: number;
+  errors: MaterialPreviewError[];
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, errors: MaterialPreviewError[] = []) {
     super(message);
     this.name = 'MaterialApiValidationError';
     this.status = status;
+    this.errors = errors;
   }
 }
 
+export type MaterialPreviewInput = {
+  materialType?: unknown;
+  width_mm?: unknown;
+  height_mm?: unknown;
+  length_mm?: unknown;
+  area_m2?: unknown;
+  unit?: unknown;
+  consumptionRate?: unknown;
+};
+
+export type MaterialPreviewSuccessResult = {
+  ok: true;
+  preview: {
+    area_m2?: number | null;
+    length_m?: number | null;
+    estimated_consumption?: { value: number; unit: string } | null;
+    autoName?: string | null;
+  };
+  errors: [];
+};
+
+export type MaterialPreviewFailureResult = {
+  ok: false;
+  preview: null;
+  errors: MaterialPreviewError[];
+};
+
+export type MaterialPreviewResult = MaterialPreviewSuccessResult | MaterialPreviewFailureResult;
+
+export function previewMaterial(input: MaterialPreviewInput): MaterialPreviewResult {
+  const errors: MaterialPreviewError[] = [];
+  const materialType = typeof input.materialType === 'string' ? input.materialType.trim() : '';
+  const supportedTypes = new Set(['SUPORT_FOI', 'SUPORT_ROLA', 'SUPORT_M2', 'CERNEALA', 'CONSUMABIL']);
+
+  if (!supportedTypes.has(materialType)) {
+    errors.push({ field: 'materialType', message: 'Tipul materialului este invalid' });
+  }
+
+  const widthMm = Number(input.width_mm ?? NaN);
+  const heightMm = Number(input.height_mm ?? NaN);
+  const lengthMm = Number(input.length_mm ?? NaN);
+  const areaM2 = Number(input.area_m2 ?? NaN);
+  const consumptionRate = Number(input.consumptionRate ?? NaN);
+  const rawUnit = typeof input.unit === 'string' ? input.unit.trim() : '';
+  const normalizedUnit = rawUnit.toLowerCase();
+  const supportedUnits = new Set(['mm', 'm', 'm2', 'sqm', 'l', 'ml', 'g', 'kg', 'buc', 'pcs', 'unit']);
+
+  if (!normalizedUnit || !supportedUnits.has(normalizedUnit)) {
+    errors.push({ field: 'unit', message: 'Unitatea de măsură este invalidă' });
+  }
+
+  if (!Number.isFinite(widthMm) || widthMm <= 0) {
+    errors.push({ field: 'width_mm', message: 'Lățimea este obligatorie și trebuie să fie mai mare decât zero' });
+  }
+
+  if (materialType === 'SUPORT_FOI') {
+    if (!Number.isFinite(heightMm) || heightMm <= 0) {
+      errors.push({ field: 'height_mm', message: 'Înălțimea este obligatorie pentru foi' });
+    }
+  }
+
+  if (materialType === 'SUPORT_ROLA' && !Number.isFinite(lengthMm) && !Number.isFinite(areaM2)) {
+    errors.push({ field: 'length_mm', message: 'Lungimea este obligatorie pentru role' });
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, preview: null, errors };
+  }
+
+  const preview: NonNullable<MaterialPreviewSuccessResult['preview']> = {};
+  const safeWidth = widthMm;
+  const safeHeight = Number.isFinite(heightMm) ? heightMm : null;
+  const safeLength = Number.isFinite(lengthMm) ? lengthMm : null;
+  const safeArea = Number.isFinite(areaM2) ? areaM2 : null;
+
+  if (materialType === 'SUPORT_FOI') {
+    const area = (safeWidth * (safeHeight ?? safeWidth)) / 1_000_000;
+    preview.area_m2 = Number(area.toFixed(5));
+    preview.autoName = `${Math.round(safeWidth)}x${Math.round(safeHeight ?? safeWidth)} mm`;
+  }
+
+  if (materialType === 'SUPORT_ROLA') {
+    const lengthInMeters = (safeLength ?? 0) / 1000;
+    preview.length_m = Number(lengthInMeters.toFixed(5));
+    preview.autoName = `${Math.round(safeWidth)} mm`;
+  }
+
+  if (materialType === 'SUPORT_M2') {
+    const computedArea = safeArea ?? safeWidth;
+    preview.area_m2 = Number((computedArea / 1000000).toFixed(5));
+    preview.autoName = Number.isFinite(safeWidth) ? `${Math.round(safeWidth)} mm` : null;
+  }
+
+  const effectiveArea = preview.area_m2 ?? (safeArea ?? ((safeWidth * (safeHeight ?? 0)) / 1000000));
+  const rateValue = Number.isFinite(consumptionRate) ? consumptionRate : 0;
+  const consumptionMl = effectiveArea * rateValue;
+  const liters = normalizedUnit === 'ml' ? consumptionMl / 1000 : consumptionMl / 1000;
+
+  preview.estimated_consumption = {
+    value: Number(liters.toFixed(6)),
+    unit: 'L',
+  };
+
+  if (materialType === 'SUPORT_M2' && effectiveArea > 0 && normalizedUnit !== 'm2') {
+    preview.estimated_consumption = {
+      value: 0,
+      unit: 'L',
+    };
+  }
+
+  return {
+    ok: true,
+    preview,
+    errors: [],
+  };
+}
+
 const materialListInclude = {
-  print_methods: {
+  compatibleMethods: {
     select: {
       id: true,
       name: true,
@@ -53,13 +192,13 @@ const materialListInclude = {
       name: 'asc' as const,
     },
   },
-  material_categories: true,
+  category: true,
   consumption: true,
 } satisfies Prisma.MaterialInclude;
 
 const materialDetailInclude = {
-  print_methods: materialListInclude.print_methods,
-  material_categories: true,
+  compatibleMethods: materialListInclude.compatibleMethods,
+  category: true,
   consumption: {
     include: {
       job: {
@@ -168,27 +307,83 @@ function normalizeUnit(value: unknown, fallback: MaterialUnit): MaterialUnit {
   throw new MaterialApiValidationError('Unitatea de măsură este invalidă');
 }
 
+function normalizeOptionalString(value: unknown, fallback: string | null): string | null {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  if (value === null) {
+    return null;
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+
+  return String(value);
+}
+
+function normalizeMaterialType(value: unknown, fallback: MaterialType | null): MaterialType | null {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  if (value === null) {
+    return null;
+  }
+
+  const candidate = typeof value === 'string' ? value.trim().toUpperCase() : String(value).trim().toUpperCase();
+  if (!candidate) {
+    return fallback;
+  }
+
+  if ((Object.values(MaterialType) as string[]).includes(candidate)) {
+    return candidate as MaterialType;
+  }
+
+  throw new MaterialApiValidationError('Tipul materialului este invalid');
+}
+
+function normalizeDimensionValue(value: unknown, fallback: number | null): number | null {
+  const normalized = toOptionalNumber(value);
+
+  if (normalized === undefined) {
+    return fallback;
+  }
+
+  if (normalized === null) {
+    return null;
+  }
+
+  if (!Number.isFinite(normalized) || normalized <= 0) {
+    throw new MaterialApiValidationError('Dimensiunea trebuie să fie un număr pozitiv');
+  }
+
+  return normalized;
+}
+
 export function normalizeMaterialResponse(material: MaterialListRecord | MaterialDetailRecord) {
   const totalConsumption = material.consumption.reduce((sum, usage) => sum + usage.quantity, 0);
-  const categoryType = (material.material_categories?.type ?? 'other') as MaterialCategoryValue;
+  const categoryType = (material.category?.name ?? 'other') as MaterialCategoryValue;
 
   return {
     id: material.id,
     name: material.name,
     categoryId: material.categoryId,
     category: categoryType,
-    categoryInfo: material.material_categories
+    categoryInfo: material.category
       ? {
-          id: material.material_categories.id,
-          name: material.material_categories.name,
-          description: material.material_categories.description,
-          requiresThickness: material.material_categories.requiresThickness,
-          requiresDensity: material.material_categories.requiresDensity,
-          requiresPricePerSqm: material.material_categories.requiresPricePerSqm,
-          requiresPricePerMeter: material.material_categories.requiresPricePerMeter,
-          requiresPricePerUnit: material.material_categories.requiresPricePerUnit,
-          requiresWastePercent: material.material_categories.requiresWastePercent,
-          active: material.material_categories.active,
+          id: material.category.id,
+          name: material.category.name,
+          description: material.category.description,
+          requiresThickness: material.category.requiresThickness,
+          requiresDensity: material.category.requiresDensity,
+          requiresPricePerSqm: material.category.requiresPricePerSqm,
+          requiresPricePerMeter: material.category.requiresPricePerMeter,
+          requiresPricePerUnit: material.category.requiresPricePerUnit,
+          requiresWastePercent: material.category.requiresWastePercent,
+          active: material.category.active,
         }
       : null,
     thickness: material.thickness,
@@ -197,6 +392,24 @@ export function normalizeMaterialResponse(material: MaterialListRecord | Materia
     salePrice: material.salePrice ? Number(material.salePrice) : null,
     salePriceMode: material.salePriceMode === 'percent' ? 'percent' : 'amount',
     salePricePercent: material.salePricePercent,
+    materialType: material.materialType ?? null,
+    consumptionType: material.consumptionType ?? 'AREA_BASED',
+    width_mm: material.width_mm ?? null,
+    height_mm: material.height_mm ?? null,
+    isTemplate: material.isTemplate ?? false,
+    consumptionRate: material.consumptionRate ?? null,
+    properties: material.properties ?? null,
+    finishType: material.finishType ?? null,
+    packagingLabel: material.packagingLabel ?? null,
+    packagingQty: material.packagingQty ?? null,
+    packagingPrice: material.packagingPrice ? Number(material.packagingPrice) : null,
+    primarySupplierId: material.primarySupplierId ?? null,
+    formatId: material.formatId ?? null,
+    formatName: material.formatName ?? null,
+    colorName: material.colorName ?? null,
+    colorCode: material.colorCode ?? null,
+    thumbnailUrl: material.thumbnailUrl ?? null,
+    macroTextureUrl: material.macroTextureUrl ?? null,
     // Legacy aliases kept for backward compatibility with old forms/components.
     pricePerSqm: material.salePrice ? Number(material.salePrice) : null,
     pricePerMeter: material.salePrice ? Number(material.salePrice) : null,
@@ -204,14 +417,14 @@ export function normalizeMaterialResponse(material: MaterialListRecord | Materia
     costPerUnit: material.salePrice ? Number(material.salePrice) : 0,
     wastePercent: material.wastePercent,
     active: material.active,
-    printMethods: material.print_methods.map((method) => ({
+    printMethods: material.compatibleMethods.map((method) => ({
       id: method.id,
       name: method.name,
       type: method.type,
       active: method.active,
     })),
-    printMethodIds: material.print_methods.map((method) => method.id),
-    compatibleMethods: material.print_methods.map((method) => method.id),
+    printMethodIds: material.compatibleMethods.map((method) => method.id),
+    compatibleMethods: material.compatibleMethods.map((method) => method.id),
     sku: material.sku,
     unit: material.unit,
     stock: material.stock,
@@ -222,6 +435,43 @@ export function normalizeMaterialResponse(material: MaterialListRecord | Materia
     lowStock: material.stock < material.minStock,
     totalConsumption,
     consumption: material.consumption,
+  };
+}
+
+export async function getNextMaterialSku(categoryId?: string | null): Promise<{ sku: string }> {
+  const safeCategoryId = typeof categoryId === 'string' ? categoryId.trim() : '';
+
+  let prefix = 'MAT';
+
+  if (safeCategoryId) {
+    const category = await prisma.materialCategory.findUnique({
+      where: { id: safeCategoryId },
+      select: { name: true },
+    });
+
+    if (category?.name) {
+      prefix = category.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || prefix;
+    }
+  }
+
+  const existingSkus = await prisma.material.findMany({
+    where: safeCategoryId ? { categoryId: safeCategoryId } : undefined,
+    select: { sku: true },
+  });
+
+  let nextNumber = 1;
+  for (const material of existingSkus) {
+    if (!material.sku) continue;
+    const match = material.sku.match(new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-?(\\d+)$`, 'i'));
+    if (!match) continue;
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed)) {
+      nextNumber = Math.max(nextNumber, parsed + 1);
+    }
+  }
+
+  return {
+    sku: `${prefix}-${String(nextNumber).padStart(3, '0')}`,
   };
 }
 
@@ -246,7 +496,7 @@ export async function getCompatibleMaterials(filters: {
     active: true,
     ...(printMethodId
       ? {
-          print_methods: { some: { id: printMethodId } },
+          compatibleMethods: { some: { id: printMethodId } },
         }
       : {}),
   };
@@ -305,18 +555,18 @@ async function resolveCategoryId(payload: MaterialMutationInput, existingCategor
     return explicitCategoryId;
   }
 
-  if (isMaterialCategory(payload.category)) {
-    const byType = await prisma.material_categories.findFirst({
+  if (typeof payload.category === 'string' && payload.category.trim()) {
+    const byName = await prisma.materialCategory.findFirst({
       where: {
-        type: payload.category,
+        name: payload.category.trim(),
         active: true,
       },
       select: { id: true },
       orderBy: { name: 'asc' },
     });
 
-    if (byType) {
-      return byType.id;
+    if (byName) {
+      return byName.id;
     }
   }
 
@@ -324,9 +574,10 @@ async function resolveCategoryId(payload: MaterialMutationInput, existingCategor
     return existingCategoryId;
   }
 
-  const fallback = await prisma.material_categories.findFirst({
+  const fallback = await prisma.materialCategory.findFirst({
     where: {
-      OR: [{ type: 'other' }, { active: true }],
+      name: 'other',
+      active: true,
     },
     select: { id: true },
     orderBy: { name: 'asc' },
@@ -355,12 +606,26 @@ async function buildMaterialMutationData(
         salePriceMode: true;
         salePricePercent: true;
         wastePercent: true;
+        materialType: true;
+        width_mm: true;
+        height_mm: true;
+        isTemplate: true;
+        consumptionRate: true;
+        properties: true;
+        finishType: true;
+        primarySupplierId: true;
+        formatId: true;
+        formatName: true;
+        colorName: true;
+        colorCode: true;
+        thumbnailUrl: true;
+        macroTextureUrl: true;
         active: true;
         unit: true;
         stock: true;
         minStock: true;
         notes: true;
-        print_methods: { select: { id: true } };
+        compatibleMethods: { select: { id: true } };
       };
     }>;
     replaceRelations?: boolean;
@@ -374,12 +639,33 @@ async function buildMaterialMutationData(
   }
 
   const categoryIdValue = await resolveCategoryId(payload, existing?.categoryId);
-  const categoryExists = await prisma.material_categories.findUnique({ where: { id: categoryIdValue }, select: { id: true } });
+  const categoryExists = await prisma.materialCategory.findUnique({ where: { id: categoryIdValue }, select: { id: true } });
   if (!categoryExists) {
     throw new MaterialApiValidationError('Categoria selectată nu există');
   }
 
   const unitValue = normalizeUnit(payload.unit, existing?.unit ?? MaterialUnit.pcs);
+  const materialTypeValue = normalizeMaterialType(payload.materialType, existing?.materialType ?? null);
+  const widthMmValue = normalizeDimensionValue(payload.width_mm, existing?.width_mm ?? null);
+  const heightMmValue = normalizeDimensionValue(payload.height_mm, existing?.height_mm ?? null);
+  const isTemplateValue = toBoolean(payload.isTemplate, existing?.isTemplate ?? false);
+  const consumptionRateValue = normalizeNonNegativeNumber(payload.consumptionRate, 'Consumption rate', {
+    defaultValue: existing?.consumptionRate ?? null,
+  });
+  const propertiesValue = payload.properties === undefined
+    ? (existing?.properties ?? null)
+    : payload.properties === null
+      ? null
+      : (payload.properties as Record<string, unknown> | null);
+
+  const primarySupplierIdValue = normalizeOptionalString(payload.primarySupplierId, existing?.primarySupplierId ?? null);
+  const formatIdValue = normalizeOptionalString(payload.formatId, existing?.formatId ?? null);
+  const formatNameValue = normalizeOptionalString(payload.formatName, existing?.formatName ?? null);
+  const colorNameValue = normalizeOptionalString(payload.colorName, existing?.colorName ?? null);
+  const colorCodeValue = normalizeOptionalString(payload.colorCode, existing?.colorCode ?? null);
+  const thumbnailUrlValue = normalizeOptionalString(payload.thumbnailUrl, existing?.thumbnailUrl ?? null);
+  const macroTextureUrlValue = normalizeOptionalString(payload.macroTextureUrl, existing?.macroTextureUrl ?? null);
+  const finishTypeValue = normalizeOptionalString(payload.finishType, existing?.finishType ?? null);
 
   const stockValue = normalizeNonNegativeNumber(payload.stock, 'Stock', {
     defaultValue: existing?.stock ?? 0,
@@ -447,7 +733,7 @@ async function buildMaterialMutationData(
 
   const incomingMethodIds = payload.printMethodIds ?? payload.compatibleMethods;
   const printMethodIds = incomingMethodIds === undefined
-    ? existing?.print_methods.map((method) => method.id) ?? []
+    ? existing?.compatibleMethods.map((method) => method.id) ?? []
     : normalizeIdArray(incomingMethodIds, 'printMethodIds');
 
   await validatePrintMethods(printMethodIds);
@@ -468,20 +754,20 @@ async function buildMaterialMutationData(
 
   const relationEnvelope = options.replaceRelations
     ? {
-        print_methods: {
+        compatibleMethods: {
           set: [],
           connect: printMethodIds.map((id) => ({ id })),
         },
       }
     : {
-        print_methods: {
+        compatibleMethods: {
           connect: printMethodIds.map((id) => ({ id })),
         },
       };
 
-  return {
+  const data = {
     name: nameValue.trim(),
-    material_categories: {
+    category: {
       connect: { id: categoryIdValue },
     },
     thickness: thicknessValue,
@@ -490,6 +776,20 @@ async function buildMaterialMutationData(
     salePriceMode: salePriceModeValue,
     salePricePercent: resolvedSalePricePercent,
     salePrice: resolvedSalePrice !== null ? new Prisma.Decimal(resolvedSalePrice) : null,
+    materialType: materialTypeValue,
+    width_mm: widthMmValue,
+    height_mm: heightMmValue,
+    isTemplate: isTemplateValue,
+    consumptionRate: consumptionRateValue,
+    properties: propertiesValue as Prisma.InputJsonValue | null,
+    finishType: finishTypeValue,
+    formatId: formatIdValue,
+    formatName: formatNameValue,
+    colorName: colorNameValue,
+    colorCode: colorCodeValue,
+    thumbnailUrl: thumbnailUrlValue,
+    macroTextureUrl: macroTextureUrlValue,
+    primarySupplierId: primarySupplierIdValue,
     wastePercent: wastePercentValue,
     active,
     sku,
@@ -498,159 +798,13 @@ async function buildMaterialMutationData(
     minStock: minStockValue,
     notes,
     ...relationEnvelope,
-  };
-}
+  } as unknown as Prisma.MaterialCreateInput;
 
-type MaterialPreviewValidationError = {
-  field: string;
-  message: string;
-};
-
-function toPreviewNumber(value: unknown): number | null {
-  if (value === undefined || value === null || value === '') {
-    return null;
-  }
-
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function normalizePreviewUnit(value: unknown): string {
-  if (typeof value !== 'string') {
-    return 'mm';
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) return 'mm';
-
-  const normalized = trimmed.toLowerCase();
-  if (normalized === 'sqm' || normalized === 'm2') return 'm2';
-  if (normalized === 'ml') return 'mL';
-  if (normalized === 'l' || normalized === 'liter' || normalized === 'litre') return 'L';
-  if (normalized === 'pcs' || normalized === 'piece' || normalized === 'pieces') return 'buc';
-  if (normalized === 'm') return 'm';
-  return trimmed;
-}
-
-export function previewMaterial(input: Record<string, unknown>) {
-  const errors: MaterialPreviewValidationError[] = [];
-  const materialType = typeof input.materialType === 'string' ? input.materialType.trim().toUpperCase() : '';
-  const unit = normalizePreviewUnit(input.unit);
-  const widthMm = toPreviewNumber(input.width_mm);
-  const heightMm = toPreviewNumber(input.height_mm);
-  const lengthMm = toPreviewNumber(input.length_mm);
-  const consumptionRate = toPreviewNumber(input.consumptionRate);
-
-  const validUnits = new Set(['mm', 'm', 'm2', 'mL', 'L', 'g', 'kg', 'buc', 'pcs']);
-  if (unit && !validUnits.has(unit)) {
-    errors.push({ field: 'unit', message: 'Unitatea de măsură este invalidă' });
-  }
-
-  if (materialType === 'SUPORT_FOI' || materialType === 'COALA') {
-    if (widthMm === null || widthMm <= 0) {
-      errors.push({ field: 'width_mm', message: 'Lățimea este obligatorie și trebuie să fie pozitivă' });
-    }
-    if (heightMm === null || heightMm <= 0) {
-      errors.push({ field: 'height_mm', message: 'Înălțimea este obligatorie și trebuie să fie pozitivă' });
-    }
-
-    if (errors.length > 0) {
-      return { ok: false, errors };
-    }
-
-    const areaM2 = (widthMm! * heightMm!) / 1_000_000;
-    const preview: Record<string, unknown> = {
-      area_m2: Number(areaM2.toFixed(5)),
-      autoName: `${Math.round(widthMm!)}x${Math.round(heightMm!)} mm`,
-    };
-
-    const rate = consumptionRate ?? 0;
-    const liters = rate > 0 ? (areaM2 * rate) / 1000 : 0;
-    preview.estimated_consumption = {
-      value: Number(liters.toFixed(4)),
-      unit: 'L',
-    };
-
-    return { ok: true, preview };
-  }
-
-  if (materialType === 'SUPORT_ROLA') {
-    if (widthMm === null || widthMm <= 0) {
-      errors.push({ field: 'width_mm', message: 'Lățimea rolei este obligatorie și trebuie să fie pozitivă' });
-    }
-
-    if (lengthMm === null && toPreviewNumber(input.quantity) === null) {
-      errors.push({ field: 'length_mm', message: 'Lungimea sau cantitatea este obligatorie' });
-    }
-
-    if (errors.length > 0) {
-      return { ok: false, errors };
-    }
-
-    const effectiveLengthMm = lengthMm ?? (toPreviewNumber(input.quantity) ?? 0) * 1000;
-    const preview: Record<string, unknown> = {
-      autoName: `${Math.round(widthMm!)} mm`,
-      length_m: Number((effectiveLengthMm / 1000).toFixed(5)),
-    };
-
-    if (widthMm! > 0) {
-      preview.area_m2 = Number(((widthMm! / 1000) * (effectiveLengthMm / 1000)).toFixed(5));
-    }
-
-    return { ok: true, preview };
-  }
-
-  if (materialType === 'CERNEALA') {
-    if (widthMm === null || widthMm <= 0) {
-      errors.push({ field: 'width_mm', message: 'Lățimea este obligatorie și trebuie să fie pozitivă' });
-    }
-    if (heightMm === null || heightMm <= 0) {
-      errors.push({ field: 'height_mm', message: 'Înălțimea este obligatorie și trebuie să fie pozitivă' });
-    }
-    if (consumptionRate === null || consumptionRate < 0) {
-      errors.push({ field: 'consumptionRate', message: 'Rata de consum este obligatorie și trebuie să fie validă' });
-    }
-
-    if (errors.length > 0) {
-      return { ok: false, errors };
-    }
-
-    const areaM2 = (widthMm! * heightMm!) / 1_000_000;
-    const liters = (areaM2 * (consumptionRate ?? 0)) / 1000;
-    return {
-      ok: true,
-      preview: {
-        area_m2: Number(areaM2.toFixed(5)),
-        estimated_consumption: {
-          value: Number(liters.toFixed(4)),
-          unit: 'L',
-        },
-        autoName: `${Math.round(widthMm!)}x${Math.round(heightMm!)} mm`,
-      },
-    };
-  }
-
-  if (materialType === 'SUPORT_M2' || materialType === 'CONSUMABIL') {
-    return {
-      ok: true,
-      preview: {
-        area_m2: widthMm !== null && heightMm !== null && widthMm > 0 && heightMm > 0 ? Number(((widthMm * heightMm) / 1_000_000).toFixed(5)) : null,
-        autoName: widthMm !== null && widthMm > 0 ? `${Math.round(widthMm)} mm` : null,
-      },
-    };
-  }
-
-  return {
-    ok: true,
-    preview: {
-      area_m2: widthMm !== null && heightMm !== null && widthMm > 0 && heightMm > 0 ? Number(((widthMm * heightMm) / 1_000_000).toFixed(5)) : null,
-      autoName: null,
-    },
-  };
+  return data;
 }
 
 export async function createMaterial(payload: MaterialMutationInput) {
-  const data = await buildMaterialMutationData(payload);
+  const data = (await buildMaterialMutationData(payload)) as Prisma.MaterialCreateInput;
 
   const material = await prisma.material.create({
     data,
@@ -675,12 +829,26 @@ export async function updateMaterial(id: string, payload: MaterialMutationInput)
       salePriceMode: true,
       salePricePercent: true,
       wastePercent: true,
+      materialType: true,
+      width_mm: true,
+      height_mm: true,
+      isTemplate: true,
+      consumptionRate: true,
+      properties: true,
+      finishType: true,
+      formatId: true,
+      formatName: true,
+      colorName: true,
+      colorCode: true,
+      thumbnailUrl: true,
+      macroTextureUrl: true,
+      primarySupplierId: true,
       active: true,
       unit: true,
       stock: true,
       minStock: true,
       notes: true,
-      print_methods: {
+      compatibleMethods: {
         select: {
           id: true,
         },
@@ -692,10 +860,10 @@ export async function updateMaterial(id: string, payload: MaterialMutationInput)
     throw new MaterialApiValidationError('Materialul nu a fost găsit', 404);
   }
 
-  const data = await buildMaterialMutationData(payload, {
+  const data = (await buildMaterialMutationData(payload, {
     existing,
     replaceRelations: true,
-  });
+  })) as Prisma.MaterialUpdateInput;
 
   const material = await prisma.material.update({
     where: { id },

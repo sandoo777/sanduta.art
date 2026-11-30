@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { withRole } from "@/lib/auth-middleware";
-import { UserRole, Prisma } from "@prisma/client";
+import { resolveRouteParamValue, withRole } from "@/lib/auth-middleware";
+import { Prisma, UserRole } from "@prisma/client";
 import { rateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { validateInput } from "@/lib/validation";
 import { logAuditAction, AUDIT_ACTIONS } from "@/lib/audit-log";
@@ -12,6 +12,10 @@ import {
   MaterialConsumptionError,
   type MaterialForConsumption,
 } from "@/modules/materials/materialConsumption";
+import {
+  isProductionLifecycleBackendDelegationEnabled,
+  transitionProductionJobStatusFromBackend,
+} from "@/modules/production/infrastructure/productionLifecycleBackendClient";
 import { z } from "zod";
 
 const updateProductionJobSchema = z.object({
@@ -44,10 +48,11 @@ export const GET = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
+      const jobId = id;
 
       const job = await prisma.productionJob.findUnique({
-        where: { id },
+        where: { id: jobId },
         include: {
           product: {
             select: {
@@ -147,8 +152,29 @@ export const PATCH = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
+      const jobId = id;
       const body = await request.json();
+
+      if (isProductionLifecycleBackendDelegationEnabled() && typeof body?.status === 'string') {
+        const backendResult = await transitionProductionJobStatusFromBackend({
+          jobId,
+          nextStatus: body.status,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          machineId: body.machineId ?? undefined,
+          printMethodId: body.printMethodId ?? undefined,
+          materialId: body.materialId ?? undefined,
+          assignedToId: body.assignedToId ?? undefined,
+        });
+
+        if (!backendResult.ok) {
+          return NextResponse.json({ error: backendResult.error }, { status: backendResult.status || 503 });
+        }
+
+        return NextResponse.json(backendResult.job);
+      }
 
       // Validate input
       const validation = await validateInput(updateProductionJobSchema, body);
@@ -430,9 +456,8 @@ export const PATCH = withRole(
           consumptionType: true,
           unit: true,
           wastePercent: true,
-          pricePerSqm: true,
-          pricePerMeter: true,
-          pricePerUnit: true,
+          salePrice: true,
+          purchasePrice: true,
           stock: true,
         },
       });
@@ -449,11 +474,17 @@ export const PATCH = withRole(
 
       if (!existingUsage) {
         try {
+          const materialForConsumption: MaterialForConsumption = {
+            ...mat,
+            salePrice: mat.salePrice ? Number(mat.salePrice) : null,
+            stock: Number(mat.stock),
+          };
+
           consumptionResult = calculateMaterialUsage(
             { id, quantity: existingJob.quantity ? Number(existingJob.quantity) : null },
-            mat
+            materialForConsumption
           );
-          consumptionMaterial = mat;
+          consumptionMaterial = materialForConsumption;
         } catch (err) {
           if (err instanceof MaterialConsumptionError) {
             return NextResponse.json({ error: err.message }, { status: err.status });
@@ -465,6 +496,21 @@ export const PATCH = withRole(
 
       // Update job + machine status in transaction
       const updatedJob = await prisma.$transaction(async (tx) => {
+        const lockedJob = await tx.$queryRaw<Array<{
+          id: string;
+          status: string;
+          completedAt: Date | null;
+        }>>`
+          SELECT id, status, "completedAt"
+          FROM "production_jobs"
+          WHERE id = ${id}
+          FOR UPDATE
+        `;
+
+        const statusAfterLock = lockedJob[0]?.status ?? existingJob.status;
+        const completedAtAfterLock = lockedJob[0]?.completedAt ?? existingJob.completedAt ?? null;
+        const hasAlreadyBeenCompleted = statusAfterLock === "COMPLETED" || completedAtAfterLock !== null;
+
         // Free old machine if status → terminal OR machine is being removed/changed
         if (existingJob.machineId && (isBecomingTerminal || isMachineBeingChanged || effectivePrintMethodIsOutsourced)) {
           await tx.machine.update({
@@ -539,7 +585,33 @@ export const PATCH = withRole(
         });
 
         // Create MaterialUsage record and deduct stock if transitioning to COMPLETED
-        if (consumptionResult && consumptionMaterial) {
+        if (!hasAlreadyBeenCompleted && consumptionResult && consumptionMaterial) {
+          const existingMaterialUsage = await tx.materialUsage.findFirst({
+            where: {
+              jobId: id,
+              materialId: consumptionMaterial.id,
+            },
+            select: { id: true },
+          });
+
+          if (existingMaterialUsage) {
+            return updatedJobData;
+          }
+
+          const materialStockUpdate = await tx.material.updateMany({
+            where: {
+              id: consumptionMaterial.id,
+              stock: { gte: consumptionResult.totalUsed },
+            },
+            data: {
+              stock: { decrement: consumptionResult.totalUsed },
+            },
+          });
+
+          if (materialStockUpdate.count !== 1) {
+            throw new Error('Insufficient stock for material consumption');
+          }
+
           await tx.materialUsage.create({
             data: {
               materialId: consumptionMaterial.id,
@@ -551,17 +623,11 @@ export const PATCH = withRole(
               cost: new Prisma.Decimal(consumptionResult.totalCost),
             },
           });
-
-          // Deduct consumed material from stock (can go below 0 — tracked but not blocked)
-          await tx.material.update({
-            where: { id: consumptionMaterial.id },
-            data: { stock: { decrement: consumptionResult.totalUsed } },
-          });
         }
 
         // ── Equipment Consumables Consumption ──────────────────────────────────
         // When job completes, automatically consume equipment consumables (ink, toner, powder, etc.)
-        if (isBecomingCompleted && effectiveMachineId && existingJob.quantity && !effectivePrintMethodIsOutsourced) {
+        if (!hasAlreadyBeenCompleted && isBecomingCompleted && effectiveMachineId && existingJob.quantity && !effectivePrintMethodIsOutsourced) {
           const machine = await tx.machine.findUnique({
             where: { id: effectiveMachineId },
             select: {
@@ -575,7 +641,8 @@ export const PATCH = withRole(
                       name: true,
                       unit: true,
                       stock: true,
-                      pricePerUnit: true,
+                      purchasePrice: true,
+                      salePrice: true,
                     },
                   },
                 },
@@ -608,10 +675,10 @@ export const PATCH = withRole(
               // Skip if no consumption calculated
               if (consumedAmount <= 0) continue;
 
-              // Calculate cost based on material's pricePerUnit
-              const unitPrice = consumable.material.pricePerUnit 
-                ? Number(consumable.material.pricePerUnit) 
-                : 0;
+              // Calculate cost based on material unit pricing.
+              const unitPrice = consumable.material.purchasePrice != null
+                ? Number(consumable.material.purchasePrice)
+                : (consumable.material.salePrice != null ? Number(consumable.material.salePrice) : 0);
               const totalCost = consumedAmount * unitPrice;
 
               // Create MaterialUsage record for the consumable
@@ -627,19 +694,28 @@ export const PATCH = withRole(
                 },
               });
 
-              // Deduct consumed amount from stock
-              await tx.material.update({
-                where: { id: consumable.materialId },
-                data: { stock: { decrement: consumedAmount } },
+              // Deduct consumed amount from stock only if enough stock is available.
+              const consumableUpdate = await tx.material.updateMany({
+                where: {
+                  id: consumable.materialId,
+                  stock: { gte: consumedAmount },
+                },
+                data: {
+                  stock: { decrement: consumedAmount },
+                },
               });
+
+              if (consumableUpdate.count !== 1) {
+                throw new Error(`Insufficient stock for consumable: ${consumable.materialId}`);
+              }
             }
           }
         }
 
         // ── Print Method Indirect Consumables ──────────────────────────────────
         // When job completes, consume indirect consumables from the print method
-        if (isBecomingCompleted && effectivePrintMethodId && existingJob.quantity && !effectivePrintMethodIsOutsourced) {
-          const methodConsumables = await tx.printMethodConsumable.findMany({
+        if (!hasAlreadyBeenCompleted && isBecomingCompleted && effectivePrintMethodId && existingJob.quantity && !effectivePrintMethodIsOutsourced) {
+          const methodConsumables = await tx.printMethodConsumable?.findMany?.({
             where: {
               printMethodId: effectivePrintMethodId,
               active: true,
@@ -651,11 +727,12 @@ export const PATCH = withRole(
                   name: true,
                   unit: true,
                   stock: true,
-                  pricePerUnit: true,
+                  purchasePrice: true,
+                  salePrice: true,
                 },
               },
             },
-          });
+          }) ?? [];
 
           if (methodConsumables.length > 0) {
             const jobQuantity = Number(existingJob.quantity);
@@ -738,11 +815,12 @@ export const DELETE = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
+      const jobId = id;
 
       // Check if job exists
       const job = await prisma.productionJob.findUnique({
-        where: { id },
+        where: { id: jobId },
         select: {
           status: true,
           name: true,
@@ -764,7 +842,7 @@ export const DELETE = withRole(
 
       // Delete job + free machine in transaction
       await prisma.$transaction(async (tx) => {
-        await tx.productionJob.delete({ where: { id } });
+        await tx.productionJob.delete({ where: { id: jobId } });
 
         // Eliberează mașina dacă era alocată
         if (job.machineId) {

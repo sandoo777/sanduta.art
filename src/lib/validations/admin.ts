@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UserRole } from '@prisma/client';
+import { normalizeEquipmentType, type EquipmentType } from '@/modules/machines/types';
 
 // ==================== Product Schema ====================
 export const productFormSchema = z.object({
@@ -144,30 +145,11 @@ const optionalMaterialNumber = (message: string) => z.string()
     message,
   });
 
-const validImageOrColor = z.string()
-  .optional()
-  .or(z.literal(''))
-  .refine((value) => {
-    const trimmed = value?.trim() ?? '';
-    if (!trimmed) return true;
-    if (/^#(?:[A-Fa-f0-9]{3}|[A-Fa-f0-9]{6})$/.test(trimmed)) return true;
-    if (/^(https?:\/\/|\/|blob:|data:)/i.test(trimmed)) return true;
-
-    try {
-      const parsed = new URL(trimmed);
-      return ['http:', 'https:'].includes(parsed.protocol);
-    } catch {
-      return false;
-    }
-  }, {
-    message: 'Thumbnail must be a valid URL, a valid hex color, or empty',
-  });
-
 const materialPriceBreakRowSchema = z.object({
   qtyMin: z.string().min(1, 'Cantitatea minimă este obligatorie').refine((val) => Number.isFinite(Number(val)) && Number(val) >= 0, {
     message: 'Cantitatea minimă trebuie să fie un număr valid',
   }),
-  qtyMax: z.string().min(1, 'Cantitatea maximă este obligatorie').refine((val) => Number.isFinite(Number(val)) && Number(val) >= 0, {
+  qtyMax: z.string().optional().or(z.literal('')).refine((val) => val === '' || (Number.isFinite(Number(val)) && Number(val) >= 0), {
     message: 'Cantitatea maximă trebuie să fie un număr valid',
   }),
   price: z.string().min(1, 'Prețul este obligatoriu').refine((val) => Number.isFinite(Number(val)) && Number(val) >= 0, {
@@ -178,9 +160,9 @@ const materialPriceBreakRowSchema = z.object({
   }),
 }).superRefine((row, ctx) => {
   const qtyMin = Number(row.qtyMin);
-  const qtyMax = Number(row.qtyMax);
+  const qtyMaxValue = row.qtyMax === '' ? null : Number(row.qtyMax);
 
-  if (Number.isFinite(qtyMin) && Number.isFinite(qtyMax) && qtyMax < qtyMin) {
+  if (Number.isFinite(qtyMin) && qtyMaxValue !== null && Number.isFinite(qtyMaxValue) && qtyMaxValue < qtyMin) {
     ctx.addIssue({
       code: 'custom',
       message: 'Cantitatea maximă trebuie să fie mai mare sau egală cu minimul',
@@ -188,6 +170,60 @@ const materialPriceBreakRowSchema = z.object({
     });
   }
 });
+
+function validateMaterialPriceBreakRanges(rows: MaterialFormData['priceBreaks'], ctx: z.RefinementCtx) {
+  if (!rows || rows.length === 0) {
+    return;
+  }
+
+  const sortedRows = rows
+    .map((row, index) => ({
+      index,
+      qtyMin: Number(row.qtyMin),
+      qtyMax: row.qtyMax === '' || row.qtyMax === undefined ? null : Number(row.qtyMax),
+      originalRow: row,
+    }))
+    .filter((row) => Number.isFinite(row.qtyMin))
+    .sort((a, b) => a.qtyMin - b.qtyMin);
+
+  if (sortedRows.length === 0) {
+    return;
+  }
+
+  sortedRows.forEach((row, sortedIndex) => {
+    const isOpenEnded = row.qtyMax === null;
+    const isLastInSortedSequence = sortedIndex === sortedRows.length - 1;
+    const nextRow = sortedRows[sortedIndex + 1];
+
+    if (isOpenEnded && !isLastInSortedSequence) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Ultimul rând deschis trebuie să fie ultimul din listă',
+        path: ['priceBreaks', row.index, 'qtyMax'],
+      });
+    }
+
+    if (!nextRow) {
+      return;
+    }
+
+    if (row.qtyMax !== null && nextRow.qtyMin <= row.qtyMax) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Intervalele de preț se suprapun; ajustați limitele',
+        path: ['priceBreaks', nextRow.index, 'qtyMin'],
+      });
+    }
+
+    if (row.qtyMax !== null && nextRow.qtyMin > row.qtyMax + 1) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Există un gol între intervale; aliniați cantitățile consecutive',
+        path: ['priceBreaks', nextRow.index, 'qtyMin'],
+      });
+    }
+  });
+}
 
 export const materialFormSchema = z.object({
   name: z.string()
@@ -198,8 +234,22 @@ export const materialFormSchema = z.object({
   categoryId: z.string().min(1, 'Category is required'),
   colorName: z.string().max(100, 'Color name must be less than 100 characters').optional().or(z.literal('')),
   colorCode: z.string().max(100, 'Color code must be less than 100 characters').optional().or(z.literal('')),
-  thumbnailImage: validImageOrColor,
-  macroTextureImage: validImageOrColor,
+  thumbnailImage: z
+    .string()
+    .optional()
+    .or(z.literal(''))
+    .refine((value) => {
+      if (!value) return true;
+      return /^https?:\/\//i.test(value) || value.startsWith('/uploads/');
+    }, 'Thumbnail URL invalid'),
+  macroTextureImage: z
+    .string()
+    .optional()
+    .or(z.literal(''))
+    .refine((value) => {
+      if (!value) return true;
+      return /^https?:\/\//i.test(value) || value.startsWith('/uploads/');
+    }, 'Macro texture URL invalid'),
 
   consumptionType: z.enum(['AREA_BASED', 'DIRECT']).default('AREA_BASED'),
 
@@ -234,6 +284,9 @@ export const materialFormSchema = z.object({
   }),
   thickness: optionalMaterialNumber('Thickness must be a non-negative number'),
   density: optionalMaterialNumber('Density must be a non-negative number'),
+  pricePerSqm: z.string().optional().or(z.literal('')),
+  pricePerMeter: z.string().optional().or(z.literal('')),
+  pricePerUnit: z.string().optional().or(z.literal('')),
   wastePercent: optionalMaterialNumber('Waste percent must be between 0 and 100'),
   formatId: z.string().optional().or(z.literal('')),
   formatName: z.string().optional().or(z.literal('')),
@@ -243,11 +296,11 @@ export const materialFormSchema = z.object({
   notes: z.string().optional().or(z.literal('')),
   compatibleMethods: z.array(z.string()).default([]),
   compatibleEquipment: z.array(z.string()).default([]),
-  priceBreaks: z.array(materialPriceBreakRowSchema).default([]),
+  priceBreaks: z.array(materialPriceBreakRowSchema).default([]).superRefine((rows, ctx) => {
+    validateMaterialPriceBreakRanges(rows, ctx);
+  }),
 }).superRefine((data, ctx) => {
   const hasPurchasePrice = data.purchasePrice !== undefined && data.purchasePrice !== '';
-  const hasSalePrice = data.salePrice !== undefined && data.salePrice !== '';
-
   if (data.salePriceMode === 'percent') {
     if (!hasPurchasePrice) {
       ctx.addIssue({
@@ -266,12 +319,14 @@ export const materialFormSchema = z.object({
     }
   }
 
-  const numericPurchasePrice = hasPurchasePrice ? Number(data.purchasePrice) : null;
+  const numericPurchasePrice = hasPurchasePrice && data.purchasePrice !== undefined && data.purchasePrice !== ''
+    ? Number(data.purchasePrice)
+    : null;
   const minimumMarginValue = data.minimumMarginPercent === undefined || data.minimumMarginPercent === ''
     ? DEFAULT_MINIMUM_MARGIN_PERCENT
     : Number(data.minimumMarginPercent);
 
-  if (Number.isFinite(numericPurchasePrice) && Number.isFinite(minimumMarginValue) && minimumMarginValue >= 0 && minimumMarginValue <= 100) {
+  if (numericPurchasePrice !== null && Number.isFinite(numericPurchasePrice) && Number.isFinite(minimumMarginValue) && minimumMarginValue >= 0 && minimumMarginValue <= 100) {
     const minimumAllowedPrice = numericPurchasePrice * (1 + minimumMarginValue / 100);
 
     data.priceBreaks.forEach((row, index) => {
@@ -302,23 +357,70 @@ export const materialFormSchema = z.object({
   // by the CategoryTreeSelector in MaterialForm
 });
 
-export type MaterialFormData = z.infer<typeof materialFormSchema>;
+export type MaterialPriceBreakFormRow = {
+  qtyMin: string;
+  qtyMax?: string;
+  price: string;
+  discount?: string;
+};
+
+export type MaterialFormData = {
+  name: string;
+  categoryId: string;
+  colorName?: string;
+  colorCode?: string;
+  thumbnailImage?: string;
+  macroTextureImage?: string;
+  consumptionType: 'AREA_BASED' | 'DIRECT';
+  active: boolean;
+  sku?: string;
+  unit: 'liter' | 'ml' | 'gram' | 'kg' | 'unit' | 'm2' | 'meter' | 'pcs' | 'sheet';
+  packagingLabel?: string;
+  packagingQty?: string;
+  packagingPrice?: string;
+  finishType?: string;
+  texture?: string;
+  stock: string;
+  minStock: string;
+  purchasePrice?: string;
+  salePrice?: string;
+  salePriceMode: 'amount' | 'percent';
+  salePricePercent?: string;
+  minimumMarginPercent?: string;
+  thickness?: string;
+  density?: string;
+  pricePerSqm?: string;
+  pricePerMeter?: string;
+  pricePerUnit?: string;
+  wastePercent?: string;
+  formatId?: string;
+  formatName?: string;
+  width_mm?: string;
+  height_mm?: string;
+  notes?: string;
+  compatibleMethods: string[];
+  compatibleEquipment: string[];
+  priceBreaks: MaterialPriceBreakFormRow[];
+};
 
 // ==================== Machine Schema ====================
 const optionalDecimal = () => z.number().min(0).optional().nullable();
 const optionalInt    = () => z.number().int().min(0).optional().nullable();
 
-const MACHINE_EQUIPMENT_TYPES = [
-  'DIGITAL_COLOR',
-  'DIGITAL_MONO',
-  'UV',
-  'LARGE_FORMAT',
-  'DTF',
-  'SUBLIMATION',
-  'OFFSET',
-  'EMBROIDERY',
-  'PLOTTER_CUTTING',
-] as const;
+const machineEquipmentTypeSchema = z.union([
+  z.enum([
+    'DIGITAL_COLOR',
+    'DIGITAL_MONO',
+    'UV',
+    'LARGE_FORMAT',
+    'DTF',
+    'SUBLIMATION',
+    'OFFSET',
+    'EMBROIDERY',
+    'PLOTTER_CUTTING',
+  ]),
+  z.enum(['DIGITAL', 'HOURLY']),
+]).transform((value) => normalizeEquipmentType(value) as EquipmentType);
 
 export const machineFormSchema = z.object({
   name: z.string()
@@ -328,23 +430,21 @@ export const machineFormSchema = z.object({
 
   type: z.string().min(1, 'Tipul este obligatoriu'),
 
-  equipmentType: z.enum(MACHINE_EQUIPMENT_TYPES).default('DIGITAL_COLOR'),
- 
+  equipmentType: machineEquipmentTypeSchema,
+  equipmentTypeCatalogItemId: z.string().trim().min(1).nullable().optional(),
+
   status: z.enum(['AVAILABLE', 'BUSY', 'MAINTENANCE'], { message: 'Status invalid' }),
 
   // Comune
   speed: z.string().optional().or(z.literal('')),
-  maxWidth: optionalInt(),
+  maxWidth:  optionalInt(),
   maxHeight: optionalInt(),
-  printMarginsMm: optionalDecimal(),
+
   operatorCostPerHour: optionalDecimal(),
   energyConsumptionKw: optionalDecimal(),
-  electricityCostPerKwh: optionalDecimal(),
-  purchaseCostMdl: optionalDecimal(),
-  expectedLifetimePages: optionalInt(),
 
   // Large Format
-  costPerHour:      optionalDecimal(),
+  costPerHour:      optionalDecimal(), // folosit și la Hourly
   speedM2PerHour:   optionalDecimal(),
   inkPerM2:         optionalDecimal(),
   materialPerM2:    optionalDecimal(),
@@ -359,32 +459,50 @@ export const machineFormSchema = z.object({
   maxFormat:       z.string().optional().nullable(),
   maxGramWeight:   optionalInt(),
   speedPpm:        optionalInt(),
-  speedProfiles: z.array(z.object({
-    minWeight: z.number().min(0),
-    maxWeight: z.number().min(0),
-    speedPpm: z.number().min(0),
-  })).default([]),
-  maintenanceComponents: z.array(z.object({
-    name: z.string().optional(),
-    cost: z.number().min(0).optional(),
-    expectedLifetimePages: z.number().min(0).optional(),
-  })).default([]),
-  tonerConsumables: z.array(z.object({
-    type: z.string().optional(),
-    materialId: z.string().nullable().optional(),
-    cost: z.number().min(0).optional(),
-    yieldPages: z.number().min(0).optional(),
-  })).default([]),
 
-  compatibleMaterialIds: z.array(z.string()).default([]),
+  printMarginsMm:       optionalDecimal(),
+  purchaseCostMdl:      optionalDecimal(),
+  expectedLifetimePages: optionalInt(),
+  electricityCostPerKwh: optionalDecimal(),
+  speedProfiles: z.array(z.object({
+    minWeight: z.number().int().min(0),
+    maxWeight: z.number().int().min(0),
+    speedPpm: z.number().int().min(0),
+  })).optional(),
+  maintenanceComponents: z.array(z.object({
+    name: z.string(),
+    cost: z.number().min(0),
+    expectedLifetimePages: z.number().int().min(1),
+  })).optional(),
+  tonerConsumables: z.array(z.object({
+    type: z.string(),
+    cost: z.number().min(0),
+    yieldPages: z.number().int().min(1),
+  })).optional(),
+
+  compatibleMaterialIds:    z.array(z.string()).default([]),
+  compatiblePrintMethodIds: z.array(z.string()).default([]),
 
   description:     z.string().optional().or(z.literal('')),
   notes:           z.string().optional().or(z.literal('')),
-  lastMaintenance: z.string().optional().nullable(),
+  maintenanceHistory: z.array(z.object({
+    id: z.string().optional(),
+    machineId: z.string().optional(),
+    date: z.union([z.string(), z.date()]).optional(),
+    type: z.string().optional(),
+    description: z.string().optional(),
+    cost: z.number().min(0).nullable().optional(),
+    technician: z.string().nullable().optional(),
+    notes: z.string().nullable().optional(),
+    createdAt: z.union([z.string(), z.date()]).optional(),
+    updatedAt: z.union([z.string(), z.date()]).optional(),
+  })).optional(),
+  lastMaintenance: z.string().optional().nullable().or(z.literal('')),
   active:          z.boolean().default(true),
 });
 
-export type MachineFormData = z.infer<typeof machineFormSchema>;
+export type MachineFormInput = z.input<typeof machineFormSchema>;
+export type MachineFormData = z.output<typeof machineFormSchema>;
 
 // ==================== Finishing Schema ====================
 export const finishingFormSchema = z.object({

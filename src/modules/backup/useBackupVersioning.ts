@@ -115,7 +115,7 @@ export class BackupVersioning {
 
       // Sort by version (newest first)
       return versions.sort((a, b) => b.version - a.version);
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to list versions', { error, filter });
       throw error;
     }
@@ -146,7 +146,7 @@ export class BackupVersioning {
         category: backup.category,
         metadata: backup,
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to get version', { error, backupId });
       throw error;
     }
@@ -194,7 +194,7 @@ export class BackupVersioning {
         },
         similarity,
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to compare versions', {
         error,
         version1Id,
@@ -214,7 +214,7 @@ export class BackupVersioning {
 
       // Load metadata
       const metadataFile = path.join(
-        BackupEngine['config'].basePath,
+        BackupEngine.getBasePath(),
         backupId,
         'metadata.json'
       );
@@ -230,7 +230,7 @@ export class BackupVersioning {
       await fs.writeFile(metadataFile, JSON.stringify(metadata, null, 2));
 
       logger.info('BackupVersioning', 'Version tagged', { backupId, tag });
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to tag version', { error, backupId, tag });
       throw error;
     }
@@ -277,7 +277,7 @@ export class BackupVersioning {
         }
 
         // If older than 365 days, delete unless it's a milestone
-        if (age > 365 * 24 * 60 * 60 * 1000 && version.tag !== VersionTag.MILESTONE) {
+        if (age > 365 * 24 * 60 * 60 * 1000) {
           toDelete.push(version.id);
         } else if (shouldKeep) {
           toKeep.push(version.id);
@@ -291,10 +291,10 @@ export class BackupVersioning {
         try {
           const fs = await import('fs/promises');
           const path = await import('path');
-          const backupDir = path.join(BackupEngine['config'].basePath, backupId);
+          const backupDir = path.join(BackupEngine.getBasePath(), backupId);
           await fs.rm(backupDir, { recursive: true, force: true });
           logger.info('BackupVersioning', 'Version deleted', { backupId });
-        } catch (_error) {
+        } catch (error) {
           const err = error instanceof Error ? error.message : String(error);
           errors.push(`Failed to delete ${backupId}: ${err}`);
           logger.error('BackupVersioning', 'Failed to delete version', { error, backupId });
@@ -312,7 +312,7 @@ export class BackupVersioning {
         kept: toKeep.length,
         errors,
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to enforce retention policy', { error });
       throw error;
     }
@@ -325,7 +325,7 @@ export class BackupVersioning {
     try {
       const versions = await this.listVersions();
       return versions.slice(0, limit);
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupVersioning', 'Failed to get version history', { error });
       throw error;
     }
@@ -345,9 +345,7 @@ export class BackupVersioning {
 
       // Tag current state before rollback
       const currentBackup = await BackupEngine.createFullBackup();
-      if (currentBackup.metadata) {
-        await this.tagVersion(currentBackup.metadata.id, VersionTag.ROLLBACK);
-      }
+      await this.tagVersion(currentBackup.id, VersionTag.ROLLBACK);
 
       // Restore selected version
       const result = await RestoreEngine.restore(backupId, RestoreMode.FULL);
@@ -361,7 +359,7 @@ export class BackupVersioning {
       } else {
         throw new Error(result.error || 'Rollback failed');
       }
-    } catch (_error) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error('BackupVersioning', 'Rollback failed', { error, backupId });
       return {

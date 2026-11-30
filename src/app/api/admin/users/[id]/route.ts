@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { withRole } from "@/lib/auth-middleware";
+import { resolveRouteParamValue, withRole } from "@/lib/auth-middleware";
 import { UserRole } from "@prisma/client";
 import { rateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { validateInput } from "@/lib/validation";
@@ -8,7 +8,7 @@ import { logAuditAction, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { z } from "zod";
 
 const updateUserRoleSchema = z.object({
-  role: z.enum([UserRole.USER, UserRole.MANAGER, UserRole.ADMIN, UserRole.OPERATOR, UserRole.VIEWER]),
+  role: z.enum([UserRole.MANAGER, UserRole.ADMIN, UserRole.OPERATOR, UserRole.VIEWER]),
 });
 
 export const PATCH = withRole(
@@ -24,7 +24,7 @@ export const PATCH = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
       const body = await request.json();
 
       // Validate input
@@ -91,7 +91,7 @@ export const DELETE = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
       
       // Prevent admin from deleting themselves
       if (user.id === id) {

@@ -26,7 +26,7 @@ export class ProductsService {
         limit = 20,
         search,
         categoryId,
-        isActive,
+        active,
         sortBy = 'createdAt',
         sortOrder = 'desc',
       } = params;
@@ -44,7 +44,7 @@ export class ProductsService {
       }
 
       if (categoryId) where.categoryId = categoryId;
-      if (typeof isActive === 'boolean') where.isActive = isActive;
+      if (typeof active === 'boolean') where.active = active;
 
       const [products, total] = await Promise.all([
         prisma.product.findMany({
@@ -119,17 +119,29 @@ export class ProductsService {
 
   async createProduct(data: CreateProductDTO): Promise<ProductServiceResult> {
     try {
-      const { variants, ...productData } = data;
+      const { variants, price, categoryId, images, ...productData } = data;
+
+      if (!categoryId) {
+        return { success: false, error: 'categoryId is required' };
+      }
 
       const product = await prisma.product.create({
         data: {
           ...productData,
-          ...(variants && {
+          slug: (productData.name || '').toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''),
+          categoryId,
+          price: new Prisma.Decimal(String(price)),
+          ...(variants && variants.length > 0 && {
             variants: {
-              create: variants,
+              create: variants.map((variant) => ({
+                name: variant.name,
+                sku: variant.sku ?? null,
+                price: new Prisma.Decimal(String(variant.price)),
+                stock: variant.stock ?? 0,
+              })),
             },
           }),
-        },
+        } as unknown as Prisma.ProductCreateInput,
         include: {
           variants: true,
         },
@@ -152,9 +164,15 @@ export class ProductsService {
     updates: UpdateProductDTO
   ): Promise<ProductServiceResult> {
     try {
+      const { price, categoryId, images, ...rest } = updates;
+
       const product = await prisma.product.update({
         where: { id },
-        data: updates,
+        data: {
+          ...rest,
+          ...(categoryId !== undefined && categoryId !== null ? { categoryId } : {}),
+          ...(price !== undefined ? { price: new Prisma.Decimal(String(price)) } : {}),
+        } as unknown as Prisma.ProductUpdateInput,
         include: {
           variants: true,
         },

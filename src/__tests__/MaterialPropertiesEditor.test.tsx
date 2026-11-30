@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { NextRequest } from 'next/server';
 import { FormProvider, useForm } from 'react-hook-form';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -174,7 +175,7 @@ describe('PropertiesSection', () => {
       return { key: where.key, value: settingsStore[where.key] };
     });
 
-    const createResponse = await POST(new Request('http://localhost/api/admin/settings/material-lists', {
+    const createResponse = await POST(new NextRequest('http://localhost/api/admin/settings/material-lists', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'finishes', value: 'TEST_FINISH_123' }),

@@ -26,7 +26,8 @@ export default function TwoFactorSettings() {
       await generate2FA();
       setShowSetup(true);
     } catch (error: unknown) {
-      setMessage({ type: 'error', text: error.message });
+      const message = error instanceof Error ? error.message : 'A apărut o eroare necunoscută';
+      setMessage({ type: 'error', text: message });
     }
   };
 
@@ -50,7 +51,8 @@ export default function TwoFactorSettings() {
       setShowSetup(false);
       setVerificationCode('');
     } catch (error: unknown) {
-      setMessage({ type: 'error', text: error.message });
+      const message = error instanceof Error ? error.message : 'A apărut o eroare necunoscută';
+      setMessage({ type: 'error', text: message });
     }
   };
 
@@ -69,7 +71,8 @@ export default function TwoFactorSettings() {
       setIs2FAEnabled(false);
       setDisableCode('');
     } catch (error: unknown) {
-      setMessage({ type: 'error', text: error.message });
+      const message = error instanceof Error ? error.message : 'A apărut o eroare necunoscută';
+      setMessage({ type: 'error', text: message });
     }
   };
 

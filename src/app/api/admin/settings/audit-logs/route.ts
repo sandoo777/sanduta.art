@@ -98,9 +98,8 @@ export async function POST(req: NextRequest) {
       type?: ActivityType;
       action?: string;
       resource?: string;
-      metadata?: Record<string, unknown>;
     };
-    const { targetUserId, type, action, resource, metadata } = body;
+    const { targetUserId, type, action, resource } = body;
 
     logger.info("API:Settings:AuditLogs", "Creating audit log", {
       userId: user.id,
@@ -112,15 +111,11 @@ export async function POST(req: NextRequest) {
       data: {
         userId: targetUserId || user.id,
         type: type || "LOGIN",
+        description: [action, resource].filter(Boolean).join(' ').trim() || 'Custom audit action',
+        ipAddress: req.headers.get("x-forwarded-for") || undefined,
+        location: resource || undefined,
         userAgent: req.headers.get("user-agent") || "unknown",
         success: true,
-        metadata: {
-          action,
-          resource,
-          performedBy: user.id,
-          ip: req.headers.get("x-forwarded-for") || "unknown",
-          ...metadata,
-        } as Prisma.InputJsonValue,
       },
       include: {
         user: {
@@ -145,7 +140,7 @@ export async function POST(req: NextRequest) {
  * GET /api/admin/settings/audit-logs/stats
  * Obține statistici despre audit logs
  */
-export async function getAuditStats(_req: NextRequest) {
+async function getAuditStats(_req: NextRequest) {
   try {
     const { user: _user, error } = await requireRole(["ADMIN"]);
     if (error) return error;

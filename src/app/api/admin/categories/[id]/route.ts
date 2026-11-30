@@ -52,7 +52,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     let body;
     try {
       body = await request.json();
-    } catch (_error) {
+    } catch (error) {
       return NextResponse.json({ 
         error: "Invalid JSON body" 
       }, { status: 400 });

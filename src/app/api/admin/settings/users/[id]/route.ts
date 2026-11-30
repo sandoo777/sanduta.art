@@ -21,7 +21,7 @@ export async function GET(
 
   try {
     const params = await context.params;
-    const { id } = params;
+    const { id } = await params;
 
     const foundUser = await prisma.user.findUnique({
       where: { id },
@@ -73,7 +73,7 @@ export async function PATCH(
 
   try {
     const params = await context.params;
-    const { id } = params;
+    const { id } = await params;
     const body = await request.json();
     const { name, email, password, role, active } = body;
 
@@ -196,7 +196,7 @@ export async function DELETE(
 
   try {
     const params = await context.params;
-    const { id } = params;
+    const { id } = await params;
 
     // Check if user exists
     const userToDelete = await prisma.user.findUnique({

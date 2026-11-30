@@ -81,6 +81,11 @@ enum MachineStatus {
   MAINTENANCE
 }
 
+enum ProductionMode {
+  IN_HOUSE
+  OUTSOURCE
+}
+
 enum EquipmentType {
   DIGITAL_COLOR
   DIGITAL_MONO
@@ -91,6 +96,15 @@ enum EquipmentType {
   OFFSET
   EMBROIDERY
   PLOTTER_CUTTING
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  CORRECTIVE
+  CALIBRATION
+  REPAIR
+  PART_REPLACEMENT
+  INSPECTION
 }
 
 model MaterialCategory {
@@ -518,6 +532,7 @@ model Material {
   priceBreaks         MaterialPriceBreak[]
   consumption         MaterialUsage[]
   inventoryItem       InventoryItem?
+  stockMovements      StockMovement[]
   jobMaterialUsages   JobMaterialUsage[]
   productionJobs      ProductionJob[]
   purchaseOrderLines  PurchaseOrderLine[]
@@ -540,7 +555,7 @@ model Material {
 model MaterialPriceBreak {
   id         String   @id @default(cuid())
   qtyMin     Int
-  qtyMax     Int
+  qtyMax     Int?
   price      Float
   discount   Float?
   materialId String
@@ -819,6 +834,7 @@ model MaterialUsage {
   material Material      @relation(fields: [materialId], references: [id], onDelete: Cascade)
   job      ProductionJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
+  @@unique([jobId, materialId])
   @@index([materialId])
   @@index([jobId])
   @@map("material_usages")
@@ -832,9 +848,49 @@ model InventoryItem {
   costPerUnit Decimal  @default(0) @db.Decimal(10, 2)
   updatedAt   DateTime @updatedAt
 
-  material Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  material      Material         @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  stockMovements StockMovement[]
 
   @@map("inventory_items")
+}
+
+enum StockMovementDirection {
+  IN
+  OUT
+}
+
+enum StockMovementType {
+  PURCHASE_RECEIPT
+  PRODUCTION_CONSUMPTION
+  MATERIAL_CONSUMPTION
+  INVENTORY_SYNC
+  MANUAL_ADJUSTMENT
+  RETURN
+  CANCELLATION
+}
+
+model StockMovement {
+  id             String                 @id @default(cuid())
+  materialId      String
+  inventoryItemId String?
+  direction      StockMovementDirection
+  type           StockMovementType
+  quantity       Float
+  unit           String
+  referenceType  String?
+  referenceId    String?
+  actorId        String?
+  idempotencyKey String?
+  note           String?                @db.Text
+  createdAt      DateTime               @default(now())
+
+  material      Material       @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+
+  @@unique([idempotencyKey])
+  @@index([materialId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
 }
 
 model JobMaterialUsage {
@@ -854,6 +910,7 @@ model JobMaterialUsage {
   job      ProductionJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
   material Material      @relation(fields: [materialId], references: [id], onDelete: Cascade)
 
+  @@unique([jobId, materialId])
   @@index([jobId])
   @@index([materialId])
   @@map("job_material_usages")
@@ -1278,7 +1335,9 @@ model Machine {
   name          String
   type          String // Digital Printer, Offset Press, Large Format, etc.
   equipmentType EquipmentType @default(DIGITAL_COLOR)
-  productionMode String? @default("IN_HOUSE")
+  equipmentTypeCatalogItemId String?
+  equipmentTypeCatalogItem EquipmentTypeCatalogItem? @relation("MachineEquipmentTypeCatalog", fields: [equipmentTypeCatalogItemId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  productionMode ProductionMode @default(IN_HOUSE)
   status        MachineStatus @default(AVAILABLE)
 
   // Câmpuri comune
@@ -1286,12 +1345,8 @@ model Machine {
   speed               String? // ex: "100 ppm", "50 m²/oră"
   maxWidth            Int? // în mm
   maxHeight           Int? // în mm
-  printMarginsMm      Decimal? @db.Decimal(10, 2)
   operatorCostPerHour Decimal? @db.Decimal(10, 2)
   energyConsumptionKw Decimal? @db.Decimal(10, 2)
-  purchaseCostMdl     Decimal? @db.Decimal(10, 2)
-  expectedLifetimePages Int?
-  electricityCostPerKwh Decimal? @db.Decimal(10, 2)
 
   // Câmpuri Large Format (m²)
   speedM2PerHour    Decimal? @db.Decimal(10, 2)
@@ -1308,12 +1363,17 @@ model Machine {
   maxFormat       String? // A4/A3/SRA3
   maxGramWeight   Int?
   speedPpm        Int?
-  speedProfiles   Json?
-  maintenanceComponents Json?
-  tonerConsumables Json?
 
   compatibleMaterialIds    String[]  @default([]) // IDs materiale compatibile
   compatiblePrintMethodIds String[]  @default([]) // IDs metode tipărire compatibile
+  printMarginsMm           Decimal?  @db.Decimal(10, 2)
+  purchaseCostMdl          Decimal?  @db.Decimal(10, 2)
+  expectedLifetimePages    Int?
+  electricityCostPerKwh    Decimal?  @db.Decimal(10, 2)
+  speedProfiles            Json?
+  maintenanceComponents    Json?
+  tonerConsumables         Json?
+
   description              String?   @db.Text
   notes                    String?   @db.Text // observații tehnice
   lastMaintenance          DateTime?
@@ -1328,25 +1388,25 @@ model Machine {
 
   @@index([status])
   @@index([active])
+  @@index([equipmentTypeCatalogItemId])
   @@map("machines")
 }
 
 model MachineMaintenanceRecord {
-  id          String   @id @default(cuid())
+  id          String         @id @default(cuid())
   machineId   String
   date        DateTime
-  type        String
-  description String?  @db.Text
-  cost        Decimal? @db.Decimal(10, 2)
+  type        MaintenanceType @default(PREVENTIVE)
+  description String
+  cost        Decimal?       @db.Decimal(10, 2)
   technician  String?
-  notes       String?  @db.Text
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  notes       String?       @db.Text
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
 
   machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
 
-  @@index([machineId])
-  @@index([date])
+  @@index([machineId, date])
   @@map("machine_maintenance_records")
 }
 
@@ -1375,4 +1435,33 @@ model EquipmentConsumable {
   @@index([materialId])
   @@index([active])
   @@map("equipment_consumables")
+}
+
+model EquipmentTypeCatalogItem {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?  @db.Text
+  kind        EquipmentTypeCatalogKind?
+  parentId    String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  archivedAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  parent   EquipmentTypeCatalogItem?  @relation("EquipmentTypeCatalogTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children EquipmentTypeCatalogItem[] @relation("EquipmentTypeCatalogTree")
+  machines Machine[] @relation("MachineEquipmentTypeCatalog")
+
+  @@index([parentId, sortOrder])
+  @@index([isActive])
+  @@index([kind])
+  @@map("equipment_type_catalog")
+}
+
+enum EquipmentTypeCatalogKind {
+  FAMILY
+  GROUP
+  EQUIPMENT_TYPE
 }

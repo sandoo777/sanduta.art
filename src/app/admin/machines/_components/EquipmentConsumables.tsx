@@ -24,9 +24,9 @@ interface EquipmentConsumablesProps {
 interface ConsumableFormData {
   id?: string;
   materialId: string;
-  consumptionPerSqm: number | null;
-  consumptionPerUnit: number | null;
-  consumptionPerJob: number | null;
+  consumptionPerSqm: number | null | undefined;
+  consumptionPerUnit: number | null | undefined;
+  consumptionPerJob: number | null | undefined;
   unit: string;
   notes: string;
   isNew?: boolean;
@@ -104,9 +104,9 @@ export function EquipmentConsumables({ machineId, initialConsumables = [] }: Equ
     setFormData({
       id: consumable.id,
       materialId: consumable.materialId,
-      consumptionPerSqm: consumable.consumptionPerSqm,
-      consumptionPerUnit: consumable.consumptionPerUnit,
-      consumptionPerJob: consumable.consumptionPerJob,
+      consumptionPerSqm: consumable.consumptionPerSqm ?? null,
+      consumptionPerUnit: consumable.consumptionPerUnit ?? null,
+      consumptionPerJob: consumable.consumptionPerJob ?? null,
       unit: consumable.unit,
       notes: consumable.notes || '',
     });

@@ -1,6 +1,6 @@
 // Products Domain - Types
 
-import { Product, Category, ProductVariant } from '@prisma/client';
+import { Product, Category, ProductVariant, Prisma } from '@prisma/client';
 
 export type { Product, Category, ProductVariant };
 
@@ -23,34 +23,34 @@ export interface ProductWithRelations extends Product {
 
 export interface CreateProductDTO {
   name: string;
-  description?: string;
-  sku?: string;
-  price: string;
-  categoryId?: string;
+  description?: string | null;
+  sku?: string | null;
+  price: string | number;
+  categoryId: string;
   images?: string[];
   stock?: number;
-  isActive?: boolean;
+  active?: boolean;
   productionTime?: number;
   variants?: CreateVariantDTO[];
 }
 
 export interface CreateVariantDTO {
   name: string;
-  sku?: string;
-  price: string;
-  stock?: number;
+  sku?: string | null;
+  price: string | number;
+  stock?: number | null;
 }
 
 export interface UpdateProductDTO {
   name?: string;
-  description?: string;
-  sku?: string;
-  price?: string;
-  categoryId?: string;
+  description?: string | null;
+  sku?: string | null;
+  price?: string | number;
+  categoryId?: string | null;
   images?: string[];
-  stock?: number;
-  isActive?: boolean;
-  productionTime?: number;
+  stock?: number | null;
+  active?: boolean;
+  productionTime?: number | null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -62,7 +62,7 @@ export interface ProductsQueryParams {
   limit?: number;
   search?: string;
   categoryId?: string;
-  isActive?: boolean;
+  active?: boolean;
   sortBy?: 'name' | 'price' | 'createdAt' | 'stock';
   sortOrder?: 'asc' | 'desc';
 }

@@ -9,13 +9,13 @@ import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 // PATCH /api/admin/cms/pages/[id]
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
 
-    const id = params.id;
+    const id = (await params).id;
     const body = await req.json();
 
     logger.info('API:CMS:Pages', 'Updating page', { userId: user.id, pageId: id });
@@ -38,13 +38,13 @@ export async function PATCH(
 // DELETE /api/admin/cms/pages/[id]
 export async function DELETE(
   _req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
 
-    const id = params.id;
+    const id = (await params).id;
 
     logger.info('API:CMS:Pages', 'Deleting page', { userId: user.id, pageId: id });
 

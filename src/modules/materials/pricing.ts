@@ -8,6 +8,13 @@ export interface CategoryUnitRules {
   requiresPricePerUnit: boolean;
 }
 
+export interface MaterialPriceBreakTier {
+  qtyMin: number | string;
+  qtyMax?: number | string | null;
+  price: number | string;
+  discount?: number | string | null;
+}
+
 export interface ConsumptionPricingInput {
   consumptionType: MaterialConsumptionType;
   purchasePrice: number | null;
@@ -21,20 +28,7 @@ export interface ConsumptionPricingInput {
   equipment?: {
     costPerHour?: number | null;
   } | null;
-  priceBreaks?: Array<{
-    qtyMin: number;
-    qtyMax: number | null;
-    price: number;
-    discount?: number | null;
-  }>;
-}
-
-export interface MaterialPriceBreakMatch {
-  qtyMin: number;
-  qtyMax: number | null;
-  price: number;
-  discount: number | null;
-  finalPrice: number;
+  priceBreaks?: MaterialPriceBreakTier[];
 }
 
 export interface ConsumptionPricingResult {
@@ -119,32 +113,6 @@ const BASE_FACTOR: Record<MaterialUnit, number> = {
 
 function round(value: number, decimals: number): number {
   return Number(value.toFixed(decimals));
-}
-
-export function getMaterialPrice(
-  material: { priceBreaks?: Array<{ qtyMin: number; qtyMax: number | null; price: number; discount?: number | null }> },
-  qty: number
-): MaterialPriceBreakMatch | null {
-  if (!Number.isFinite(qty) || qty < 0) return null;
-  const ranges = Array.isArray(material.priceBreaks) ? material.priceBreaks : [];
-
-  // A null qtyMax means the tier is open-ended (unlimited) — matches any quantity >= qtyMin.
-  const matched = ranges.find((row) => qty >= row.qtyMin && (row.qtyMax === null || row.qtyMax === undefined || qty <= row.qtyMax));
-  if (!matched) return null;
-
-  const discount = matched.discount ?? null;
-  const effectiveDiscount = discount !== null ? Math.min(Math.max(discount, 0), 100) : null;
-  const finalPrice = effectiveDiscount !== null
-    ? matched.price * (1 - effectiveDiscount / 100)
-    : matched.price;
-
-  return {
-    qtyMin: matched.qtyMin,
-    qtyMax: matched.qtyMax,
-    price: matched.price,
-    discount: effectiveDiscount,
-    finalPrice,
-  };
 }
 
 export function calculateEquipmentCost(
@@ -262,6 +230,47 @@ export function convertMaterialQuantity(
   return inBase / BASE_FACTOR[toUnit];
 }
 
+export function getMaterialPrice(
+  material: { priceBreaks?: MaterialPriceBreakTier[] } | null | undefined,
+  quantity: number
+): (MaterialPriceBreakTier & { finalPrice: number }) | null {
+  if (!material?.priceBreaks || !Number.isFinite(quantity) || quantity < 0) {
+    return null;
+  }
+
+  const sorted = [...material.priceBreaks].sort((a, b) => Number(a.qtyMin) - Number(b.qtyMin));
+
+  for (const tier of sorted) {
+    const qtyMin = Number(tier.qtyMin);
+    const qtyMaxRaw = tier.qtyMax == null || tier.qtyMax === '' ? null : Number(tier.qtyMax);
+    const qtyMax = qtyMaxRaw != null && Number.isFinite(qtyMaxRaw) ? qtyMaxRaw : null;
+
+    if (!Number.isFinite(qtyMin)) {
+      continue;
+    }
+
+    const matchesRange = qtyMin <= quantity && (qtyMax == null || quantity <= qtyMax);
+    if (!matchesRange) {
+      continue;
+    }
+
+    const price = Number(tier.price);
+    const discountValue = tier.discount == null || tier.discount === '' ? null : Number(tier.discount);
+    const finalPrice = price * (discountValue == null ? 1 : 1 - discountValue / 100);
+
+    return {
+      ...tier,
+      qtyMin,
+      qtyMax,
+      price,
+      discount: discountValue,
+      finalPrice: Number(finalPrice.toFixed(2)),
+    };
+  }
+
+  return null;
+}
+
 export function calculateConsumptionCost(
   consumedQuantity: number,
   input: ConsumptionPricingInput
@@ -270,8 +279,8 @@ export function calculateConsumptionCost(
     throw new Error('Consumed quantity must be a positive number');
   }
 
-  const priceBreakMatch = getMaterialPrice({ priceBreaks: input.priceBreaks }, consumedQuantity);
-  const unitPrice = priceBreakMatch?.finalPrice ?? input.salePrice ?? input.purchasePrice;
+  const matchedPrice = getMaterialPrice({ priceBreaks: input.priceBreaks }, consumedQuantity);
+  const unitPrice = matchedPrice ? matchedPrice.finalPrice : input.salePrice ?? input.purchasePrice;
   if (unitPrice == null || !Number.isFinite(unitPrice) || unitPrice < 0) {
     throw new Error('A valid unit price (sale or purchase) is required');
   }

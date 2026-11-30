@@ -8,7 +8,6 @@ import { z } from 'zod';
 import { ArrowLeft, AlertCircle } from 'lucide-react';
 import Link from 'next/link';
 import { Button, Card, CardHeader, CardContent, Input } from '@/components/ui';
-import { FormField } from '@/components/ui/FormField';
 import { useCartStore } from '@/modules/cart/cartStore';
 
 // Zod Schema pentru validare checkout
@@ -43,7 +42,8 @@ type CheckoutFormData = z.infer<typeof checkoutSchema>;
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { items, total, clear } = useCartStore();
+  const { items, getTotals, clearCart } = useCartStore();
+  const cartTotals = getTotals();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
@@ -81,14 +81,19 @@ export default function CheckoutPage() {
 
     try {
       // Prepară produsele
-      const products = items.map((item) => ({
-        product: {
-          id: item.id,
-          name: item.name,
-          price: item.price,
-        },
-        quantity: item.quantity,
-      }));
+      const products = items.map((item) => {
+        const quantity = item.specifications.quantity ?? 1;
+        const unitPrice = item.totalPrice / quantity;
+
+        return {
+          product: {
+            id: item.productId,
+            name: item.name,
+            price: unitPrice,
+          },
+          quantity,
+        };
+      });
 
       // Trimite comanda
       const response = await fetch('/api/orders', {
@@ -98,7 +103,7 @@ export default function CheckoutPage() {
         },
         body: JSON.stringify({
           products,
-          total,
+          total: cartTotals.total,
           customer_name: data.customerName,
           customer_email: data.customerEmail,
           customer_phone: data.customerPhone,
@@ -119,7 +124,7 @@ export default function CheckoutPage() {
       const orderId = responseData.order.id;
 
       // Golește coșul
-      clear();
+      clearCart();
 
       // For card payment, initiate Paynet session and redirect to payment URL
       if (data.paymentMethod === 'card') {
@@ -188,41 +193,47 @@ export default function CheckoutPage() {
                   <div>
                     <h2 className="text-lg font-semibold text-gray-900 mb-4">Informații de contact</h2>
                     <div className="space-y-4">
-                      <FormField
-                        label="Nume complet"
-                        error={errors.customerName?.message}
-                        required
-                      >
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                          Nume complet <span className="text-red-500">*</span>
+                        </label>
                         <Input
                           type="text"
                           placeholder="Ion Popescu"
                           {...register('customerName')}
                         />
-                      </FormField>
+                        {errors.customerName && (
+                          <p className="mt-1 text-sm text-red-600">{errors.customerName.message}</p>
+                        )}
+                      </div>
 
-                      <FormField
-                        label="Email"
-                        error={errors.customerEmail?.message}
-                        required
-                      >
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                          Email <span className="text-red-500">*</span>
+                        </label>
                         <Input
                           type="email"
                           placeholder="ion@example.com"
                           {...register('customerEmail')}
                         />
-                      </FormField>
+                        {errors.customerEmail && (
+                          <p className="mt-1 text-sm text-red-600">{errors.customerEmail.message}</p>
+                        )}
+                      </div>
 
-                      <FormField
-                        label="Telefon"
-                        error={errors.customerPhone?.message}
-                        required
-                      >
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                          Telefon <span className="text-red-500">*</span>
+                        </label>
                         <Input
                           type="tel"
                           placeholder="+373 777 888 99"
                           {...register('customerPhone')}
                         />
-                      </FormField>
+                        {errors.customerPhone && (
+                          <p className="mt-1 text-sm text-red-600">{errors.customerPhone.message}</p>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -264,43 +275,50 @@ export default function CheckoutPage() {
                     {/* Conditional fields based on delivery method */}
                     {deliveryMethod === 'delivery' && (
                       <div className="mt-4 space-y-4">
-                        <FormField
-                          label="Adresa de livrare"
-                          error={errors.deliveryAddress?.message}
-                          required
-                        >
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-2">
+                            Adresa de livrare <span className="text-red-500">*</span>
+                          </label>
                           <Input
                             type="text"
                             placeholder="Str. Esempio, Nr. 123, Apt. 45"
                             {...register('deliveryAddress')}
                           />
-                        </FormField>
-                        <FormField
-                          label="Oraș"
-                          error={errors.city?.message}
-                        >
+                          {errors.deliveryAddress && (
+                            <p className="mt-1 text-sm text-red-600">{errors.deliveryAddress.message}</p>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-2">
+                            Oraș
+                          </label>
                           <Input
                             type="text"
                             placeholder="Chișinău"
                             {...register('city')}
                           />
-                        </FormField>
+                          {errors.city && (
+                            <p className="mt-1 text-sm text-red-600">{errors.city.message}</p>
+                          )}
+                        </div>
                       </div>
                     )}
 
                     {deliveryMethod === 'novaposhta' && (
                       <div className="mt-4">
-                        <FormField
-                          label="Selectează depozitul Nova Poshta"
-                          error={errors.novaPoshtaWarehouse?.message}
-                          required
-                        >
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-2">
+                            Selectează depozitul Nova Poshta <span className="text-red-500">*</span>
+                          </label>
                           <Input
                             type="text"
                             placeholder="ex: Depozitul 123"
                             {...register('novaPoshtaWarehouse')}
                           />
-                        </FormField>
+                          {errors.novaPoshtaWarehouse && (
+                            <p className="mt-1 text-sm text-red-600">{errors.novaPoshtaWarehouse.message}</p>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -356,27 +374,32 @@ export default function CheckoutPage() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3 mb-6 pb-6 border-b">
-                  {items.map((item) => (
-                    <div key={item.id} className="flex justify-between text-sm">
-                      <span className="text-gray-600">
-                        {item.name} × {item.quantity}
-                      </span>
-                      <span className="font-medium text-gray-900">
-                        {(item.price * item.quantity).toLocaleString('ro-RO', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}{' '}
-                        MDL
-                      </span>
-                    </div>
-                  ))}
+                  {items.map((item) => {
+                    const quantity = item.specifications.quantity ?? 1;
+                    const unitPrice = item.totalPrice / quantity;
+
+                    return (
+                      <div key={item.id} className="flex justify-between text-sm">
+                        <span className="text-gray-600">
+                          {item.name} × {quantity}
+                        </span>
+                        <span className="font-medium text-gray-900">
+                          {(unitPrice * quantity).toLocaleString('ro-RO', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          MDL
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="space-y-2">
                   <div className="flex justify-between text-gray-600">
                     <span>Subtotal</span>
                     <span>
-                      {total.toLocaleString('ro-RO', {
+                      {cartTotals.subtotal.toLocaleString('ro-RO', {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,
                       })}{' '}
@@ -390,7 +413,7 @@ export default function CheckoutPage() {
                   <div className="border-t pt-2 flex justify-between font-semibold text-lg">
                     <span>Total</span>
                     <span>
-                      {total.toLocaleString('ro-RO', {
+                      {cartTotals.total.toLocaleString('ro-RO', {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,
                       })}{' '}

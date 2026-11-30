@@ -1,52 +1,50 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import { ConsumeMaterialModal } from '@/components/jobs/ConsumeMaterialModal';
 import { JobMaterialUsageTable } from '@/components/jobs/JobMaterialUsageTable';
 
 export default function JobPage({ params }: { params: Promise<{ jobId: string }> }) {
-  const [jobId, setJobId] = useState<string>('');
+  const resolvedParams = use(params);
+  const jobId = resolvedParams.jobId;
   const [job, setJob] = useState<{ id: string; name?: string } | null>(null);
   const [materials, setMaterials] = useState<Array<{ id: string; name: string; unit?: string | null }>>([]);
   const [showConsumeModal, setShowConsumeModal] = useState(false);
 
   useEffect(() => {
-    void params.then(({ jobId: resolvedJobId }) => {
-      setJobId(resolvedJobId);
-      fetch(`/api/admin/production/${resolvedJobId}`)
-        .then(async (response) => {
-          if (!response.ok) throw new Error('Failed to load job');
-          const data = await response.json();
-          setJob(data);
-        })
-        .catch(() => setJob(null));
+    fetch(`/api/admin/production/${jobId}`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Failed to load job');
+        const data = await response.json();
+        setJob(data);
+      })
+      .catch(() => setJob(null));
 
-      interface MaterialListItem {
-        id: string;
-        name: string;
-        unit?: string | null;
-        materialType?: string | null;
-      }
+    interface MaterialListItem {
+      id: string;
+      name: string;
+      unit?: string | null;
+      materialType?: string | null;
+    }
 
-      fetch('/api/admin/materials')
-        .then(async (response) => {
-          if (!response.ok) throw new Error('Failed to load materials');
-          const payload = await response.json() as MaterialListItem[] | { items?: MaterialListItem[] };
-          const loaded = Array.isArray(payload)
-            ? payload
-            : Array.isArray(payload.items)
-              ? payload.items
-              : [];
+    fetch('/api/admin/materials')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Failed to load materials');
+        const payload = await response.json() as MaterialListItem[] | { items?: MaterialListItem[] };
+        const loaded = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload.items)
+            ? payload.items
+            : [];
 
-          setMaterials(loaded.map((material) => ({
-            id: material.id,
-            name: material.name,
-            unit: material.unit ?? material.materialType ?? 'unit',
-          })));
-        })
-        .catch(() => setMaterials([]));
-    });
-  }, [params]);
+        setMaterials(loaded.map((material) => ({
+          id: material.id,
+          name: material.name,
+          unit: material.unit ?? material.materialType ?? 'unit',
+        })));
+      })
+      .catch(() => setMaterials([]));
+  }, [jobId]);
 
   if (!job) {
     return <div className="p-6 text-sm text-slate-500">Loading job…</div>;

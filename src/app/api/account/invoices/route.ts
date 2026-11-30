@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { PaymentStatus } from '@prisma/client';
 import { requireAuth } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, createErrorResponse } from '@/lib/logger';
@@ -24,8 +25,8 @@ export async function GET(_req: NextRequest) {
       orderId: order.id,
       date: order.createdAt.toISOString(),
       amount: Number(order.totalPrice),
-      status: order.paymentStatus === 'COMPLETED' ? 'PAID' as const : 
-              order.paymentStatus === 'PENDING' ? 'PENDING' as const : 
+            status: order.paymentStatus === PaymentStatus.PAID ? 'PAID' as const : 
+              order.paymentStatus === PaymentStatus.PENDING ? 'PENDING' as const : 
               'OVERDUE' as const,
       downloadUrl: `/api/account/invoices/${order.id}/download`,
     }));

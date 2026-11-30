@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useCartStore } from '@/modules/cart/cartStore';
+import type { DimensionSelection } from '@/modules/configurator/types';
 import {
   sendOrderConfirmation,
   sendAdminOrderNotification,
@@ -59,13 +60,34 @@ interface CheckoutItem {
   totalPrice: number;
   specifications?: {
     quantity?: number;
-    dimensions?: unknown;
-    material?: unknown;
+    dimensions?: DimensionSelection;
+    material?: {
+      id?: string;
+      name: string;
+    };
   };
   priceBreakdown?: {
     basePrice?: number;
   };
 }
+
+type EmailOrderItem = {
+  id: string;
+  name: string;
+  quantity: number;
+  price: number;
+  totalPrice: number;
+  specifications?: {
+    dimensions?: {
+      width: number;
+      height: number;
+      depth?: number;
+    };
+    material?: {
+      name: string;
+    };
+  };
+};
 
 export function useCheckout() {
   const { getTotals, clearCart } = useCartStore();
@@ -206,6 +228,31 @@ export function useCheckout() {
 
         const result = await response.json();
 
+        const emailItems: EmailOrderItem[] = checkoutData.items.map((item) => {
+          const dimensions = item.specifications?.dimensions;
+
+          return {
+            id: item.id,
+            name: item.name,
+            quantity: item.specifications?.quantity ?? 1,
+            price: item.priceBreakdown?.basePrice ?? 0,
+            totalPrice: item.totalPrice,
+            specifications: {
+              dimensions:
+                dimensions && dimensions.width !== undefined && dimensions.height !== undefined
+                  ? {
+                      width: dimensions.width,
+                      height: dimensions.height,
+                      depth: dimensions.depth,
+                    }
+                  : undefined,
+              material: item.specifications?.material
+                ? { name: item.specifications.material.name }
+                : undefined,
+            },
+          };
+        });
+
         // Trimite email de confirmare către client
         try {
           await sendOrderConfirmation({
@@ -222,17 +269,7 @@ export function useCheckout() {
               country: checkoutData.address.country,
               postalCode: checkoutData.address.postalCode,
             },
-            items: checkoutData.items.map((item: CheckoutItem) => ({
-              id: item.id,
-              name: item.name,
-              quantity: item.specifications?.quantity || 1,
-              price: item.priceBreakdown?.basePrice || 0,
-              totalPrice: item.totalPrice,
-              specifications: {
-                dimensions: item.specifications?.dimensions,
-                material: item.specifications?.material,
-              },
-            })),
+            items: emailItems,
             subtotal: checkoutData.totals.subtotal,
             vat: checkoutData.totals.vat,
             shippingCost: checkoutData.totals.shipping,
@@ -263,17 +300,7 @@ export function useCheckout() {
               country: checkoutData.address.country,
               postalCode: checkoutData.address.postalCode,
             },
-            items: checkoutData.items.map((item: CheckoutItem) => ({
-              id: item.id,
-              name: item.name,
-              quantity: item.specifications?.quantity || 1,
-              price: item.priceBreakdown?.basePrice || 0,
-              totalPrice: item.totalPrice,
-              specifications: {
-                dimensions: item.specifications?.dimensions,
-                material: item.specifications?.material,
-              },
-            })),
+            items: emailItems,
             subtotal: checkoutData.totals.subtotal,
             vat: checkoutData.totals.vat,
             shippingCost: checkoutData.totals.shipping,

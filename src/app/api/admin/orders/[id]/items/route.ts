@@ -2,22 +2,33 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/modules/auth/nextauth";
 import { prisma } from "@/lib/prisma";
+import { OrderStatus, Prisma } from "@prisma/client";
+import { assertOrderPricingEditable, lockOrderForPricingMutation } from "@/modules/orders/application/orderPricingLock";
 
-/**
- * Helper function to recalculate order total
- */
-async function recalculateOrderTotal(orderId: string) {
-  const items = await prisma.orderItem.findMany({
+async function recalculateOrderTotalTx(tx: Prisma.TransactionClient, orderId: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string; status: OrderStatus }>>`
+    SELECT id, status
+    FROM orders
+    WHERE id = ${orderId}
+    FOR UPDATE
+  `;
+
+  const order = rows[0];
+  if (!order) {
+    throw new Error("Order not found");
+  }
+
+  assertOrderPricingEditable(order.status);
+
+  const items = await tx.orderItem.findMany({
     where: { orderId },
   });
 
-  const totalPrice = items.reduce((sum, item) => {
-    return sum + Number(item.lineTotal);
-  }, 0);
+  const totalPrice = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
 
-  await prisma.order.update({
+  await tx.order.update({
     where: { id: orderId },
-    data: { totalPrice },
+    data: { totalPrice: new Prisma.Decimal(totalPrice.toFixed(2)) },
   });
 }
 
@@ -62,12 +73,22 @@ export async function POST(
     // Check if order exists
     const order = await prisma.order.findUnique({
       where: { id: id },
+      select: { id: true, status: true },
     });
 
     if (!order) {
       return NextResponse.json(
         { error: "Order not found" },
         { status: 404 }
+      );
+    }
+
+    try {
+      assertOrderPricingEditable(order.status);
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Order pricing is locked" },
+        { status: 409 }
       );
     }
 
@@ -103,26 +124,29 @@ export async function POST(
 
     const lineTotal = unitPrice * quantity;
 
-    // Create item
-    const item = await prisma.orderItem.create({
-      data: {
-        orderId: id,
-        productId,
-        variantId: variantId || undefined,
-        quantity,
-        customDescription: customDescription || undefined,
-        unitPrice,
-        lineTotal,
-      },
-      include: {
-        product: {
-          select: { id: true, name: true },
-        },
-      },
-    });
+    const item = await prisma.$transaction(async (tx) => {
+      return lockOrderForPricingMutation(tx, id, async () => {
+        const createdItem = await tx.orderItem.create({
+          data: {
+            orderId: id,
+            productId,
+            variantId: variantId || undefined,
+            quantity,
+            customDescription: customDescription || undefined,
+            unitPrice,
+            lineTotal,
+          },
+          include: {
+            product: {
+              select: { id: true, name: true },
+            },
+          },
+        });
 
-    // Recalculate order total
-    await recalculateOrderTotal(id);
+        await recalculateOrderTotalTx(tx, id);
+        return createdItem;
+      });
+    });
 
     return NextResponse.json(item, { status: 201 });
   } catch (error) {

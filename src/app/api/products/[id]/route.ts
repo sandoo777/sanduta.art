@@ -40,7 +40,7 @@ export async function GET(
       ...product,
       status: product.active ? 'ACTIVE' : 'INACTIVE',
     });
-  } catch (_error) {
+  } catch (error) {
     return NextResponse.json(
       { error: 'Failed to fetch product' },
       { status: 500 }

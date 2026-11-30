@@ -1,12 +1,20 @@
 // Catalog Domain - Types (Public Product Catalog)
 
-import { Product, Category } from '@prisma/client';
+import { Prisma, type Product, type Category } from '@prisma/client';
 
 export type { Product, Category };
 
-export interface CatalogProduct extends Product {
-  category?: Category | null;
-}
+export type CatalogProduct = Prisma.ProductGetPayload<{
+  include: {
+    category: {
+      select: {
+        id: true;
+        name: true;
+        slug: true;
+      };
+    };
+  };
+}>;
 
 export interface CatalogQueryParams {
   page?: number;
@@ -29,10 +37,23 @@ export interface CatalogResponse {
   categories?: Category[];
 }
 
-export interface CategoryWithProducts extends Category {
-  products?: CatalogProduct[];
-  children?: Category[];
-  _count?: {
-    products: number;
+export type CategoryWithProducts = Prisma.CategoryGetPayload<{
+  include: {
+    products: true;
+    children: {
+      where: {
+        active: true;
+      };
+      select: {
+        id: true;
+        name: true;
+        slug: true;
+      };
+    };
+    _count: {
+      select: {
+        products: true;
+      };
+    };
   };
-}
+}>;

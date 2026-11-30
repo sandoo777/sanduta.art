@@ -275,6 +275,37 @@ src/modules/
 
 **Используйте** модули для переиспользуемой логики.
 
+## 🧭 Adopted Architecture & Documentation Precedence
+
+The architecture package in `sanduta_art_architecture_rules/` is the officially adopted target architecture for SANDUTA.ART. Before implementing any architectural change, future coding agents must consult the relevant adopted documents and treat them as the governing source for architecture decisions.
+
+### Required reading order
+1. `sanduta_art_architecture_rules/README.md`
+2. `sanduta_art_architecture_rules/docs/ARCHITECTURE.md`
+3. `sanduta_art_architecture_rules/docs/DOMAIN_MODEL.md`
+4. `sanduta_art_architecture_rules/docs/BUSINESS_RULES.md`
+5. `sanduta_art_architecture_rules/docs/DATABASE_RULES.md`
+6. `sanduta_art_architecture_rules/docs/API_CONVENTIONS.md`
+7. `sanduta_art_architecture_rules/backend/RULES.md`
+8. `sanduta_art_architecture_rules/frontend/RULES.md`
+9. Approved ADRs in `sanduta_art_architecture_rules/docs/ADR/`
+10. Existing repository implementation only as evidence of current behavior
+
+### Architectural rules for AI agents
+- Respect module and bounded-context boundaries; do not create new cross-context coupling.
+- Keep domain business rules independent from transport, persistence, and UI concerns.
+- Treat Prisma as infrastructure, not the source of domain logic.
+- Preserve the adopted database and API conventions.
+- Avoid creating new architectural debt in the legacy Next.js application.
+- Before changing major architectural boundaries, produce and review a migration plan.
+- Do not silently rewrite business behavior to fit a preferred architecture.
+- If the current implementation conflicts with the adopted architecture, document the gap and propose the migration path instead of hiding the conflict.
+
+### Current repo context
+- The current app is a Next.js + Prisma implementation and remains the evidence of live behavior.
+- The adopted target architecture still describes the intended direction and should be used as the design baseline for major changes.
+- This repository should evolve through explicit migration steps, not by broad destructive refactors.
+
 ## 📚 Документация
 
 ### Основные файлы

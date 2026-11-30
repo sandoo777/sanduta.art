@@ -2,23 +2,33 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/modules/auth/nextauth";
 import { prisma } from "@/lib/prisma";
-import type { Prisma } from "@prisma/client";
+import { OrderStatus, Prisma } from "@prisma/client";
+import { assertOrderPricingEditable, lockOrderForPricingMutation } from "@/modules/orders/application/orderPricingLock";
 
-/**
- * Helper function to recalculate order total
- */
-async function recalculateOrderTotal(orderId: string) {
-  const items = await prisma.orderItem.findMany({
+async function recalculateOrderTotalTx(tx: Prisma.TransactionClient, orderId: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string; status: OrderStatus }>>`
+    SELECT id, status
+    FROM orders
+    WHERE id = ${orderId}
+    FOR UPDATE
+  `;
+
+  const order = rows[0];
+  if (!order) {
+    throw new Error("Order not found");
+  }
+
+  assertOrderPricingEditable(order.status);
+
+  const items = await tx.orderItem.findMany({
     where: { orderId },
   });
 
-  const totalPrice = items.reduce((sum, item) => {
-    return sum + Number(item.lineTotal);
-  }, 0);
+  const totalPrice = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
 
-  await prisma.order.update({
+  await tx.order.update({
     where: { id: orderId },
-    data: { totalPrice },
+    data: { totalPrice: new Prisma.Decimal(totalPrice.toFixed(2)) },
   });
 }
 
@@ -78,28 +88,52 @@ export async function PATCH(
       );
     }
 
-    // Update item
-    const updateData: Prisma.OrderItemUpdateInput = {};
-    if (quantity !== undefined) {
-      updateData.quantity = quantity;
-      updateData.lineTotal = Number(existingItem.unitPrice) * quantity;
-    }
-    if (customDescription !== undefined) {
-      updateData.customDescription = customDescription || null;
-    }
-
-    const item = await prisma.orderItem.update({
-      where: { id: itemId },
-      data: updateData,
-      include: {
-        product: {
-          select: { id: true, name: true },
-        },
-      },
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true },
     });
 
-    // Recalculate order total
-    await recalculateOrderTotal(id);
+    if (!order) {
+      return NextResponse.json(
+        { error: "Order not found" },
+        { status: 404 }
+      );
+    }
+
+    try {
+      assertOrderPricingEditable(order.status);
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Order pricing is locked" },
+        { status: 409 }
+      );
+    }
+
+    const item = await prisma.$transaction(async (tx) => {
+      return lockOrderForPricingMutation(tx, id, async () => {
+        const updateData: Prisma.OrderItemUpdateInput = {};
+        if (quantity !== undefined) {
+          updateData.quantity = quantity;
+          updateData.lineTotal = Number(existingItem.unitPrice) * quantity;
+        }
+        if (customDescription !== undefined) {
+          updateData.customDescription = customDescription || null;
+        }
+
+        const updatedItem = await tx.orderItem.update({
+          where: { id: itemId },
+          data: updateData,
+          include: {
+            product: {
+              select: { id: true, name: true },
+            },
+          },
+        });
+
+        await recalculateOrderTotalTx(tx, id);
+        return updatedItem;
+      });
+    });
 
     return NextResponse.json(item);
   } catch (error) {
@@ -150,13 +184,37 @@ export async function DELETE(
       );
     }
 
-    // Delete item
-    await prisma.orderItem.delete({
-      where: { id: itemId },
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true },
     });
 
-    // Recalculate order total
-    await recalculateOrderTotal(id);
+    if (!order) {
+      return NextResponse.json(
+        { error: "Order not found" },
+        { status: 404 }
+      );
+    }
+
+    try {
+      assertOrderPricingEditable(order.status);
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Order pricing is locked" },
+        { status: 409 }
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await lockOrderForPricingMutation(tx, id, async () => {
+        await tx.orderItem.delete({
+          where: { id: itemId },
+        });
+
+        await recalculateOrderTotalTx(tx, id);
+        return null;
+      });
+    });
 
     return NextResponse.json({ message: "Item deleted successfully" });
   } catch (error) {

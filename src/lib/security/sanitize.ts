@@ -170,7 +170,7 @@ export function sanitizeEmail(email: string): string | null {
     // Remove any HTML
     const clean = sanitizePlainText(trimmed);
     return clean;
-  } catch (_error) {
+  } catch (error) {
     logger.error('Sanitize', 'Failed to sanitize email', { error });
     return null;
   }
@@ -197,7 +197,7 @@ export function sanitizeFilename(filename: string): string {
     }
 
     return clean || 'unnamed_file';
-  } catch (_error) {
+  } catch (error) {
     logger.error('Sanitize', 'Failed to sanitize filename', { error });
     return 'unnamed_file';
   }
@@ -293,7 +293,7 @@ export function validateAndSanitize(
       sanitized,
       errors,
     };
-  } catch (_error) {
+  } catch (error) {
     logger.error('Sanitize', 'Validation failed', { error });
     return {
       isValid: false,

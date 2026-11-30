@@ -10,7 +10,7 @@ import { logger, logApiError, createErrorResponse } from '@/lib/logger';
  */
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -19,7 +19,7 @@ export async function PATCH(
       return createErrorResponse('Unauthorized', 401);
     }
 
-    const notificationId = params.id;
+    const notificationId = (await params).id;
     const userId = session.user.id;
 
     logger.info('API:Notifications', 'Marking notification as read', { 

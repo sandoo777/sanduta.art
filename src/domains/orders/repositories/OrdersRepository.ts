@@ -11,7 +11,9 @@ import {
   CreateOrderItemDTO,
   UpdateOrderItemDTO,
 } from '../types';
-import { Prisma } from '@prisma/client';
+import { OrderStatus, Prisma } from '@prisma/client';
+import { applyOrderStatusTransition, canTransitionOrderStatus } from '@/lib/order-status-transitions';
+import { lockOrderForPricingMutation } from '@/modules/orders/application/orderPricingLock';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ORDERS CRUD
@@ -68,7 +70,7 @@ export class OrdersRepository {
               phone: true,
             },
           },
-          items: {
+          orderItems: {
             include: {
               product: {
                 select: {
@@ -89,7 +91,7 @@ export class OrdersRepository {
           },
           _count: {
             select: {
-              items: true,
+              orderItems: true,
               timeline: true,
             },
           },
@@ -117,10 +119,9 @@ export class OrdersRepository {
             name: true,
             email: true,
             phone: true,
-            address: true,
           },
         },
-        items: {
+        orderItems: {
           include: {
             product: {
               select: {
@@ -128,7 +129,6 @@ export class OrdersRepository {
                 name: true,
                 sku: true,
                 price: true,
-                images: true,
               },
             },
           },
@@ -146,7 +146,6 @@ export class OrdersRepository {
           },
           orderBy: { createdAt: 'desc' },
         },
-        payment: true,
         assignedTo: {
           select: {
             id: true,
@@ -162,31 +161,47 @@ export class OrdersRepository {
    * Creează o comandă nouă
    */
   async create(data: CreateOrderDTO, createdByUserId: string): Promise<Order> {
-    const { items, ...orderData } = data;
+    const { items, customerId, customerName, customerEmail, customerPhone, source, channel, dueDate, notes, ...rest } = data;
+    const subtotal = items.reduce((sum, item) => {
+      const price = Number(item.price ?? 0);
+      return sum + price * item.quantity;
+    }, 0);
 
-    return prisma.order.create({
-      data: {
-        ...orderData,
-        items: {
-          create: items.map((item) => ({
-            productId: item.productId,
-            variantId: item.variantId,
-            quantity: item.quantity,
-            customDescription: item.customDescription,
-            unitPrice: item.price || '0',
-            lineTotal: item.price ? String(Number(item.price) * item.quantity) : '0',
-          })),
-        },
-        timeline: {
-          create: {
-            action: 'ORDER_CREATED',
-            description: 'Comandă creată',
-            createdByUserId,
-          },
+    const safeOrderData = {
+      ...rest,
+      ...(customerId ? { customer: { connect: { id: customerId } } } : {}),
+      ...(customerName ? { customerName } : { customerName: 'Client' }),
+      ...(customerEmail ? { customerEmail } : { customerEmail: 'unknown@example.com' }),
+      ...(customerPhone ? { customerPhone } : {}),
+      ...(source ? { source } : {}),
+      ...(channel ? { channel } : {}),
+      ...(dueDate ? { dueDate: new Date(dueDate) } : {}),
+      ...(notes ? { notes } : {}),
+      totalPrice: new Prisma.Decimal(subtotal.toFixed(2)),
+      subtotal: new Prisma.Decimal(subtotal.toFixed(2)),
+      orderItems: {
+        create: items.map((item) => ({
+          productId: item.productId,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          quantity: item.quantity,
+          customDescription: item.customDescription ?? null,
+          unitPrice: new Prisma.Decimal(String(item.price ?? 0)),
+          lineTotal: new Prisma.Decimal(String((Number(item.price ?? 0) * item.quantity).toFixed(2))),
+        })),
+      },
+      timeline: {
+        create: {
+          eventType: 'ORDER_CREATED',
+          description: 'Comandă creată',
+          createdById: createdByUserId,
         },
       },
+    } as Prisma.OrderCreateInput;
+
+    return prisma.order.create({
+      data: safeOrderData,
       include: {
-        items: true,
+        orderItems: true,
       },
     });
   }
@@ -207,28 +222,59 @@ export class OrdersRepository {
     if (status) {
       timelineEntries.push({
         orderId: id,
-        action: 'STATUS_UPDATED',
+        eventType: 'STATUS_UPDATED',
         description: `Status schimbat în ${status}`,
-        createdByUserId: updatedByUserId,
+        createdById: updatedByUserId,
       });
     }
 
     if (paymentStatus) {
       timelineEntries.push({
         orderId: id,
-        action: 'PAYMENT_STATUS_UPDATED',
+        eventType: 'PAYMENT_STATUS_UPDATED',
         description: `Status plată schimbat în ${paymentStatus}`,
-        createdByUserId: updatedByUserId,
+        createdById: updatedByUserId,
       });
     }
 
-    const order = await prisma.order.update({
+    const currentOrder = await prisma.order.findUnique({
       where: { id },
-      data: {
-        ...updates,
-        ...(status && { status }),
-        ...(paymentStatus && { paymentStatus }),
-      },
+      select: { status: true, paymentStatus: true },
+    });
+
+    if (!currentOrder) {
+      throw new Error('Order not found');
+    }
+
+    const nextStatus = status ?? currentOrder.status;
+    const nextPaymentStatus = paymentStatus ?? currentOrder.paymentStatus;
+
+    if (status || paymentStatus) {
+      if (!canTransitionOrderStatus(currentOrder.status, nextStatus, nextPaymentStatus)) {
+        throw new Error(`Invalid transition from ${currentOrder.status} to ${nextStatus}`);
+      }
+    }
+
+    const order = await prisma.$transaction(async (tx) => {
+      if (status || paymentStatus) {
+        await applyOrderStatusTransition({
+          orderId: id,
+          nextStatus,
+          paymentStatus: nextPaymentStatus,
+          tx,
+        });
+      }
+
+      return tx.order.update({
+        where: { id },
+        data: {
+          ...(updates.assignedToUserId !== undefined ? { assignedToUserId: updates.assignedToUserId } : {}),
+          ...(updates.dueDate !== undefined ? { dueDate: new Date(updates.dueDate) } : {}),
+          ...(status ? { status } : {}),
+          ...(paymentStatus ? { paymentStatus } : {}),
+          ...(data.notes !== undefined ? { notes: data.notes } : {}),
+        } as Prisma.OrderUpdateInput,
+      });
     });
 
     // Add timeline entries
@@ -259,35 +305,36 @@ export class OrdersRepository {
     item: CreateOrderItemDTO,
     createdByUserId: string
   ) {
-    const createdItem = await prisma.orderItem.create({
-      data: {
-        orderId,
-        productId: item.productId,
-        variantId: item.variantId,
-        quantity: item.quantity,
-        customDescription: item.customDescription,
-        unitPrice: item.price || '0',
-        lineTotal: item.price ? String(Number(item.price) * item.quantity) : '0',
-      },
-      include: {
-        product: true,
-      },
+    return prisma.$transaction(async (tx) => {
+      return lockOrderForPricingMutation(tx, orderId, async () => {
+        const createdItem = await tx.orderItem.create({
+          data: {
+            orderId,
+            productId: item.productId,
+            variantId: item.variantId ?? null,
+            quantity: item.quantity,
+            customDescription: item.customDescription ?? null,
+            unitPrice: new Prisma.Decimal(String(item.price ?? 0)),
+            lineTotal: new Prisma.Decimal(String((Number(item.price ?? 0) * item.quantity).toFixed(2))),
+          },
+          include: {
+            product: true,
+          },
+        });
+
+        await tx.orderTimeline.create({
+          data: {
+            orderId,
+            eventType: 'ITEM_ADDED',
+            description: `Produs adăugat: ${createdItem.product.name}`,
+            createdById: createdByUserId,
+          },
+        });
+
+        await this.recalculateOrderTotalTx(tx, orderId);
+        return createdItem;
+      });
     });
-
-    // Add timeline entry
-    await prisma.orderTimeline.create({
-      data: {
-        orderId,
-        action: 'ITEM_ADDED',
-        description: `Produs adăugat: ${createdItem.product.name}`,
-        createdByUserId,
-      },
-    });
-
-    // Recalculate order total
-    await this.recalculateOrderTotal(orderId);
-
-    return createdItem;
   }
 
   async updateItem(
@@ -296,68 +343,108 @@ export class OrdersRepository {
     updates: UpdateOrderItemDTO,
     updatedByUserId: string
   ) {
-    const updatedItem = await prisma.orderItem.update({
-      where: { id: itemId },
-      data: {
-        ...updates,
-        ...(updates.quantity &&
-          updates.price && {
-            lineTotal: String(updates.quantity * Number(updates.price)),
-          }),
-      },
-      include: {
-        product: true,
-      },
+    return prisma.$transaction(async (tx) => {
+      return lockOrderForPricingMutation(tx, orderId, async () => {
+        const existingItem = await tx.orderItem.findUnique({
+          where: { id: itemId },
+          include: { product: true },
+        });
+
+        if (!existingItem) {
+          throw new Error('Item not found');
+        }
+
+        const resolvedQuantity = updates.quantity ?? existingItem.quantity;
+        const resolvedUnitPrice = updates.price !== undefined
+          ? Number(updates.price)
+          : Number(existingItem.unitPrice ?? 0);
+
+        const updatedItem = await tx.orderItem.update({
+          where: { id: itemId },
+          data: {
+            ...(updates.quantity !== undefined ? { quantity: updates.quantity } : {}),
+            ...(updates.price !== undefined ? { unitPrice: new Prisma.Decimal(String(updates.price)) } : {}),
+            ...(updates.customDescription !== undefined ? { customDescription: updates.customDescription } : {}),
+            lineTotal: new Prisma.Decimal(String((resolvedQuantity * resolvedUnitPrice).toFixed(2))),
+          },
+          include: {
+            product: true,
+          },
+        });
+
+        await tx.orderTimeline.create({
+          data: {
+            orderId,
+            eventType: 'ITEM_UPDATED',
+            description: `Produs actualizat: ${updatedItem.product.name}`,
+            createdById: updatedByUserId,
+          },
+        });
+
+        await this.recalculateOrderTotalTx(tx, orderId);
+        return updatedItem;
+      });
     });
-
-    // Add timeline entry
-    await prisma.orderTimeline.create({
-      data: {
-        orderId,
-        action: 'ITEM_UPDATED',
-        description: `Produs actualizat: ${updatedItem.product.name}`,
-        createdByUserId: updatedByUserId,
-      },
-    });
-
-    // Recalculate order total
-    await this.recalculateOrderTotal(orderId);
-
-    return updatedItem;
   }
 
   async deleteItem(orderId: string, itemId: string, deletedByUserId: string) {
-    const item = await prisma.orderItem.findUnique({
-      where: { id: itemId },
-      include: { product: true },
-    });
+    return prisma.$transaction(async (tx) => {
+      await lockOrderForPricingMutation(tx, orderId, async () => {
+        const item = await tx.orderItem.findUnique({
+          where: { id: itemId },
+          include: { product: true },
+        });
 
-    await prisma.orderItem.delete({
-      where: { id: itemId },
-    });
+        if (!item) {
+          throw new Error('Item not found');
+        }
 
-    // Add timeline entry
-    if (item) {
-      await prisma.orderTimeline.create({
-        data: {
-          orderId,
-          action: 'ITEM_DELETED',
-          description: `Produs șters: ${item.product.name}`,
-          createdByUserId: deletedByUserId,
-        },
+        await tx.orderItem.delete({
+          where: { id: itemId },
+        });
+
+        await tx.orderTimeline.create({
+          data: {
+            orderId,
+            eventType: 'ITEM_DELETED',
+            description: `Produs șters: ${item.product.name}`,
+            createdById: deletedByUserId,
+          },
+        });
+
+        await this.recalculateOrderTotalTx(tx, orderId);
+        return null;
       });
-    }
-
-    // Recalculate order total
-    await this.recalculateOrderTotal(orderId);
+    });
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async recalculateOrderTotal(orderId: string): Promise<void> {
-    const items = await prisma.orderItem.findMany({
+  private async recalculateOrderTotalTx(
+    tx: Prisma.TransactionClient,
+    orderId: string
+  ): Promise<void> {
+    const rows = await tx.$queryRaw<Array<{ id: string; status: OrderStatus }>>`
+      SELECT id, status
+      FROM orders
+      WHERE id = ${orderId}
+      FOR UPDATE
+    `;
+
+    const order = rows[0];
+    if (!order) {
+      throw new Error('Order not found');
+    }
+
+    if (order.status !== OrderStatus.PENDING) {
+      throw new Error(
+        'Order pricing is locked after the order leaves PENDING status. The agreed commercial value is preserved for the current order.'
+      );
+    }
+
+    const items = await tx.orderItem.findMany({
       where: { orderId },
     });
 
@@ -366,9 +453,21 @@ export class OrdersRepository {
       0
     );
 
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { totalPrice: String(totalPrice) },
+    const updated = await tx.order.update({
+      where: { id: orderId, status: OrderStatus.PENDING },
+      data: { totalPrice: new Prisma.Decimal(totalPrice.toFixed(2)) },
+    });
+
+    if (!updated) {
+      throw new Error(
+        'Order pricing is locked after the order leaves PENDING status. The agreed commercial value is preserved for the current order.'
+      );
+    }
+  }
+
+  private async recalculateOrderTotal(orderId: string): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await this.recalculateOrderTotalTx(tx, orderId);
     });
   }
 }

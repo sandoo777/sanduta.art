@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useOrders } from '@/modules/orders/useOrders';
 import { OrderStatusManager } from './components/OrderStatusManager';
 import { PaymentStatusManager } from './components/PaymentStatusManager';
@@ -13,12 +13,10 @@ import { ChevronLeft, Clock3, Cpu, Layers, Printer, RefreshCw, Scissors, Wallet 
 import { AuthLink } from '@/components/common/links/AuthLink';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { Order } from '@/types/models';
-import { EQUIPMENT_TYPE_CONFIG, MACHINE_STATUS_CONFIG, MACHINE_TYPES, normalizeEquipmentType } from '@/modules/machines/types';
+import { EQUIPMENT_TYPE_CONFIG, MACHINE_STATUS_CONFIG, MACHINE_TYPES } from '@/modules/machines/types';
 
 interface OrderDetailsPageProps {
-  params: {
-    id: string;
-  };
+  id: string;
 }
 
 interface MaterialUsageDetail {
@@ -185,20 +183,12 @@ function getMachineIcon(type?: string, equipmentType?: string) {
   const typeMatch = type ? MACHINE_TYPES.find((item) => item.value === type) : null;
   if (typeMatch) return typeMatch.icon;
 
-  const normalizedType = normalizeEquipmentType(equipmentType);
-
-  switch (normalizedType) {
+  switch (equipmentType) {
     case 'LARGE_FORMAT':
-    case 'UV':
-    case 'DTF':
-    case 'SUBLIMATION':
       return Printer;
-    case 'DIGITAL_COLOR':
-    case 'DIGITAL_MONO':
+    case 'DIGITAL':
       return Layers;
-    case 'OFFSET':
-    case 'EMBROIDERY':
-    case 'PLOTTER_CUTTING':
+    case 'HOURLY':
       return Scissors;
     default:
       return Cpu;
@@ -374,8 +364,8 @@ function ProductionTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="truncate text-sm font-semibold text-gray-900">{job.machine.name}</p>
                     {job.machine.equipmentType && (
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${EQUIPMENT_TYPE_CONFIG[normalizeEquipmentType(job.machine.equipmentType)]?.bg ?? 'bg-gray-100'} ${EQUIPMENT_TYPE_CONFIG[normalizeEquipmentType(job.machine.equipmentType)]?.color ?? 'text-gray-600'}`}>
-                        {EQUIPMENT_TYPE_CONFIG[normalizeEquipmentType(job.machine.equipmentType)]?.label ?? job.machine.equipmentType}
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${EQUIPMENT_TYPE_CONFIG[job.machine.equipmentType as keyof typeof EQUIPMENT_TYPE_CONFIG]?.bg ?? 'bg-gray-100'} ${EQUIPMENT_TYPE_CONFIG[job.machine.equipmentType as keyof typeof EQUIPMENT_TYPE_CONFIG]?.color ?? 'text-gray-600'}`}>
+                        {EQUIPMENT_TYPE_CONFIG[job.machine.equipmentType as keyof typeof EQUIPMENT_TYPE_CONFIG]?.label ?? job.machine.equipmentType}
                       </span>
                     )}
                   </div>
@@ -501,28 +491,50 @@ function ProductionTab({
   );
 }
 
-export default function OrderDetailsPage({ params }: OrderDetailsPageProps) {
+export default function OrderDetailsPage({ id }: OrderDetailsPageProps) {
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'items' | 'files' | 'production' | 'timeline'>('overview');
 
   const { getOrder } = useOrders();
 
-  const loadOrder = async () => {
+  const loadOrder = useCallback(async () => {
     setIsLoading(true);
-    const result = await getOrder(params.id);
+    const result = await getOrder(id);
     if (result.success) {
       setOrder(result.data);
     } else {
       toast.error('Eroare la încărcare: ' + result.error);
     }
     setIsLoading(false);
-  };
+  }, [getOrder, id]);
 
   useEffect(() => {
-    loadOrder();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.id]);
+    let cancelled = false;
+
+    const fetchOrder = async () => {
+      setIsLoading(true);
+      const result = await getOrder(id);
+
+      if (cancelled) {
+        return;
+      }
+
+      if (result.success) {
+        setOrder(result.data);
+      } else {
+        toast.error('Eroare la încărcare: ' + result.error);
+      }
+
+      setIsLoading(false);
+    };
+
+    void fetchOrder();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getOrder, id]);
 
   if (isLoading) {
     return (

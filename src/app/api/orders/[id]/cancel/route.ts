@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth-helpers';
+import { applyOrderStatusTransition } from '@/lib/order-status-transitions';
 
 export async function POST(
   _request: NextRequest,
@@ -20,6 +21,7 @@ export async function POST(
         id: true,
         userId: true,
         status: true,
+        paymentStatus: true,
       },
     });
 
@@ -44,18 +46,27 @@ export async function POST(
       );
     }
 
-    const updated = await prisma.order.update({
-      where: { id },
-      data: { status: 'CANCELLED' },
-      select: {
-        id: true,
-        status: true,
-        updatedAt: true,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      await applyOrderStatusTransition({
+        orderId: id,
+        nextStatus: 'CANCELLED',
+        paymentStatus: order.paymentStatus,
+        tx,
+      });
+
+      return tx.order.update({
+        where: { id },
+        data: {},
+        select: {
+          id: true,
+          status: true,
+          updatedAt: true,
+        },
+      });
     });
 
     return NextResponse.json(updated);
-  } catch (_error) {
+  } catch (error) {
     return NextResponse.json(
       { error: 'Failed to cancel order' },
       { status: 500 }

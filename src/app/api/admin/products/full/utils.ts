@@ -1,5 +1,4 @@
 import type {
-  Product,
   ProductImage,
   ProductMaterial,
   ProductPrintMethod,
@@ -13,15 +12,28 @@ import type {
   ProductSEO,
 } from '@/modules/products/productBuilder.types';
 
-interface PrismaFullProduct extends Product {
+interface PrismaFullProduct {
+  id: string;
+  price: unknown;
+  saleUnit: string;
+  printMethodId: string | null;
+  materialId: string | null;
+  isOutsourced: boolean | null;
+  pricePerM2: unknown;
+  pricePerUnit: unknown;
+  minOrderQty: number | null;
+  metaTitle: string | null;
+  metaDescription: string | null;
+  ogImage: string | null;
   images?: ProductImage[];
   materials?: Array<ProductMaterial & { material?: unknown }>;
   printMethods?: Array<ProductPrintMethod & { printMethod?: unknown }>;
   finishing?: Array<ProductFinishing & { finishing?: unknown }>;
-  options?: ProductOption[] | null;
-  pricing?: ProductPricing | null;
-  dimensions?: ProductDimensions | null;
-  production?: ProductProduction | null;
+  options?: unknown;
+  pricing?: unknown;
+  dimensions?: unknown;
+  production?: unknown;
+  [key: string]: unknown;
 }
 
 export function serializeFullProduct(product: PrismaFullProduct | null) {
@@ -36,11 +48,11 @@ export function serializeFullProduct(product: PrismaFullProduct | null) {
     ...rest
   } = product;
 
-  const pricing: ProductPricing = product.pricing ?? {
+  const pricing = (product.pricing ?? {
     type: 'fixed',
     basePrice: Number(product.price ?? 0),
     priceBreaks: [],
-  };
+  }) as ProductPricing;
   const pricingObj = (product.pricing ?? null) as Record<string, unknown> | null;
   const supplierCost = pricingObj && typeof pricingObj.supplierCost === 'number'
     ? Number(pricingObj.supplierCost)
@@ -49,9 +61,9 @@ export function serializeFullProduct(product: PrismaFullProduct | null) {
     ? Number(pricingObj.markup)
     : null;
 
-  const options: ProductOption[] = product.options ?? [];
-  const dimensions: ProductDimensions | undefined = product.dimensions ?? undefined;
-  const production: ProductProduction | undefined = product.production ?? undefined;
+  const options = (product.options ?? []) as ProductOption[];
+  const dimensions = (product.dimensions ?? undefined) as ProductDimensions | undefined;
+  const production = (product.production ?? undefined) as ProductProduction | undefined;
 
   const seo: ProductSEO | undefined =
     product.metaTitle || product.metaDescription || product.ogImage

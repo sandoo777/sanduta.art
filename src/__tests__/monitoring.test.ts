@@ -2,13 +2,42 @@
  * Monitoring System Tests
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+type MockPrismaEvent = {
+  duration?: number;
+  query?: string | null;
+  params?: string | Record<string, unknown> | null;
+  message?: string | null;
+  target?: string | null;
+  timestamp?: string | null;
+};
+
+vi.mock('@prisma/client', () => {
+  class MockPrismaClient {
+    private __listeners?: Record<string, (event?: MockPrismaEvent) => Promise<void>>;
+
+    $on(event: string, handler: (event?: MockPrismaEvent) => Promise<void>) {
+      this.__listeners ??= {};
+      this.__listeners[event] = handler;
+      return this;
+    }
+  }
+
+  return {
+    PrismaClient: MockPrismaClient,
+    Prisma: { QueryEvent: class QueryEvent {}, LogEvent: class LogEvent {} },
+  };
+});
+
+import { PrismaClient } from '@prisma/client';
 import { useLogger, LogCategory } from '@/modules/monitoring/useLogger';
 import { useMetrics, MetricType } from '@/modules/monitoring/useMetrics';
 import { useQueueMonitoring, JobType, JobStatus } from '@/modules/monitoring/useQueueMonitoring';
 import { useAlerts, AlertSeverity } from '@/modules/monitoring/useAlerts';
 import { useSecurityMonitoring } from '@/modules/monitoring/useSecurityMonitoring';
 import { useProfiler } from '@/modules/monitoring/useProfiler';
+import { getDbMonitoring } from '@/modules/monitoring/useDbMonitoring';
 
 describe('Monitoring System', () => {
   describe('Logger', () => {
@@ -316,6 +345,46 @@ describe('Monitoring System', () => {
       expect(stats).toHaveProperty('bySeverity');
       expect(stats).toHaveProperty('blockedEvents');
       expect(stats).toHaveProperty('topIps');
+    });
+  });
+
+  describe('Database Monitoring', () => {
+    it('should attach Prisma event handlers and ignore malformed logs', async () => {
+      const monitor = getDbMonitoring();
+      const captured: Record<string, (event?: MockPrismaEvent) => Promise<void>> = {};
+      const onSpy = vi.spyOn(PrismaClient.prototype, '$on').mockImplementation(
+        ((event: string, handler: (event?: MockPrismaEvent) => Promise<void>) => {
+          captured[event] = handler;
+          return true as unknown as PrismaClient;
+        }) as typeof PrismaClient.prototype.$on
+      );
+
+      const client = monitor.createMonitoredClient();
+      expect(client).toBeTruthy();
+      expect(typeof captured.query).toBe('function');
+      expect(typeof captured.error).toBe('function');
+      expect(typeof captured.warn).toBe('function');
+
+      await expect(
+        captured.query({ duration: 1200, query: 'SELECT * FROM "User" WHERE id = 1', params: '{"id":1}' } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+      await expect(
+        captured.error({ message: 'Connection failed', target: 'User', timestamp: new Date().toISOString() } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+      await expect(
+        captured.warn({ message: 'Slow query warning', timestamp: new Date().toISOString() } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+      await expect(
+        captured.query({ duration: undefined, query: undefined, params: undefined } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+      await expect(
+        captured.error({ message: undefined, target: undefined, timestamp: undefined } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+      await expect(
+        captured.warn({ message: null, timestamp: null } as MockPrismaEvent)
+      ).resolves.not.toThrow();
+
+      onSpy.mockRestore();
     });
   });
 

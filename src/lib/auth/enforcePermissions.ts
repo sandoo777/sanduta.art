@@ -72,7 +72,7 @@ export type Permission = keyof typeof PERMISSIONS;
  */
 export function hasPermission(userRole: UserRole, permission: Permission): boolean {
   const allowedRoles = PERMISSIONS[permission];
-  return allowedRoles.includes(userRole);
+  return allowedRoles.some((role) => role === userRole);
 }
 
 /**
@@ -152,7 +152,7 @@ export async function enforcePermission(
         role: userRole,
       },
     };
-  } catch (_error) {
+  } catch (error) {
     logger.error('PermissionEnforcement', 'Permission check error', { error });
     return {
       authorized: false,
@@ -203,7 +203,7 @@ export async function enforceAnyPermission(
         role: userRole,
       },
     };
-  } catch (_error) {
+  } catch (error) {
     logger.error('PermissionEnforcement', 'Permission check error', { error });
     return {
       authorized: false,
@@ -292,7 +292,7 @@ export async function enforceResourceOwnership(
         role: userRole,
       },
     };
-  } catch (_error) {
+  } catch (error) {
     logger.error('PermissionEnforcement', 'Ownership check error', { error });
     return {
       authorized: false,

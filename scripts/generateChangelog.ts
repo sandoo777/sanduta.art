@@ -42,7 +42,7 @@ class ChangelogGenerator {
   private getLastTag(): string {
     try {
       return execSync('git describe --tags --abbrev=0', { encoding: 'utf-8' }).trim();
-    } catch (_error) {
+    } catch (error) {
       return '';
     }
   }
@@ -61,7 +61,7 @@ class ChangelogGenerator {
         encoding: 'utf-8',
       });
       return commits.split('\n').filter(Boolean);
-    } catch (_error) {
+    } catch (error) {
       console.error('Error getting commits:', error);
       return [];
     }
@@ -178,7 +178,8 @@ class ChangelogGenerator {
       const lines = existingContent.split('\n');
       if (lines[0] === '# Changelog') {
         lines.shift(); // Remove "# Changelog"
-        if (lines[0] === '') lines.shift(); // Remove empty line
+        const nextLine = lines[0];
+        if (typeof nextLine === 'string' && nextLine === '') lines.shift(); // Remove empty line
         existingContent = lines.join('\n');
       }
     }

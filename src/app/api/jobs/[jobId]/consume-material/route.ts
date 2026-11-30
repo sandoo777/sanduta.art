@@ -1,9 +1,13 @@
-import { Prisma } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { createErrorResponse, logApiError, logger } from '@/lib/logger';
-import { calculateMaterialConsumption, normalizeMaterialUnit, toAreaM2 } from '@/modules/materials/inventory';
+import { consumeMaterialForProductionJob } from '@/modules/materials/application/consumeMaterialForProductionJob';
+import { createProductionJobConsumptionGateway } from '@/modules/materials/infrastructure/prismaProductionJobConsumptionGateway';
+import {
+  consumeMaterialFromBackend,
+  isMaterialsConsumptionBackendDelegationEnabled,
+} from '@/modules/materials/infrastructure/materialConsumptionBackendClient';
 
 const asNumber = (value: unknown) => {
   if (value === undefined || value === null || value === '') return null;
@@ -15,8 +19,11 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ jobId: string }> }
 ) {
+  let jobId: string | null = null;
+
   try {
-    const { jobId } = await params;
+    const resolvedParams = await params;
+    jobId = resolvedParams.jobId;
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
 
@@ -32,132 +39,67 @@ export async function POST(
     if (!materialId) {
       return createErrorResponse('Material ID este obligatoriu', 400);
     }
+    const resolvedMaterialId = materialId;
 
     if (!jobId) {
       return createErrorResponse('Job ID este obligatoriu', 400);
     }
+    const resolvedJobId = jobId;
 
     if (requestedQuantity !== null && requestedQuantity <= 0) {
       return createErrorResponse('Cantitatea trebuie să fie pozitivă', 400);
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      const job = await tx.productionJob.findUnique({ where: { id: jobId } });
-      if (!job) {
-        throw new Error('Job not found');
-      }
-
-      const material = await tx.material.findUnique({
-        where: { id: materialId },
-        include: { format: true },
+    if (isMaterialsConsumptionBackendDelegationEnabled()) {
+      const backendResult = await consumeMaterialFromBackend({
+        jobId: resolvedJobId,
+        materialId: resolvedMaterialId,
+        formatId,
+        width_mm: widthMm,
+        height_mm: heightMm,
+        length_mm: lengthMm,
+        quantity: requestedQuantity,
+        unit: requestedUnit,
+        actorUserId: user.id,
+        actorEmail: user.email ?? undefined,
+        actorRole: user.role ?? undefined,
       });
 
-      if (!material) {
-        throw new Error('Material not found');
-      }
-
-      let effectiveWidth = widthMm ?? material.width_mm ?? null;
-      let effectiveHeight = heightMm ?? material.height_mm ?? null;
-      let effectiveFormatId = formatId ?? material.formatId ?? null;
-
-      if (formatId) {
-        const format = await tx.format.findUnique({ where: { id: formatId } });
-        if (!format) {
-          throw new Error('Format not found');
+      if (!backendResult.ok) {
+        if (backendResult.status === 409 && backendResult.payload && typeof backendResult.payload === 'object') {
+          return NextResponse.json(backendResult.payload, { status: 409 });
         }
-        effectiveFormatId = format.id;
-        if (effectiveWidth === null && format.width_mm !== null) effectiveWidth = format.width_mm;
-        if (effectiveHeight === null && format.height_mm !== null) effectiveHeight = format.height_mm;
+
+        return createErrorResponse(backendResult.error, backendResult.status || 503);
       }
 
-      if (effectiveWidth === null || effectiveWidth <= 0) {
-        throw new Error('Lățimea este obligatorie');
-      }
+      return NextResponse.json(backendResult, { status: 201 });
+    }
 
-      if (material.materialType === 'SUPORT_FOI' && (effectiveHeight === null || effectiveHeight <= 0)) {
-        throw new Error('Înălțimea este obligatorie pentru foi');
-      }
-
-      const unit = normalizeMaterialUnit(requestedUnit ?? material.unit ?? 'unit');
-      const computation = calculateMaterialConsumption({
-        materialType: material.materialType ?? undefined,
-        width_mm: effectiveWidth,
-        height_mm: effectiveHeight,
-        length_mm: lengthMm ?? null,
-        quantity: requestedQuantity ?? null,
-        unit,
-        consumptionRate: material.consumptionRate ?? null,
-      });
-
-      let consumed = computation.consumed;
-      if (requestedQuantity !== null) {
-        consumed = requestedQuantity;
-      }
-
-      const inventory = await tx.inventoryItem.upsert({
-        where: { materialId },
-        update: {},
-        create: {
-          materialId,
-          quantity: 0,
-          unit: normalizeMaterialUnit(material.unit ?? 'unit'),
-          costPerUnit: new Prisma.Decimal(String(Number(material.purchasePrice ?? 0))),
+    const result = await prisma.$transaction(async (tx) => {
+      const gateway = createProductionJobConsumptionGateway(tx);
+      return consumeMaterialForProductionJob(
+        {
+          jobId: resolvedJobId,
+          materialId: resolvedMaterialId,
+          formatId: formatId ?? undefined,
+          width_mm: widthMm,
+          height_mm: heightMm,
+          length_mm: lengthMm,
+          quantity: requestedQuantity,
+          unit: requestedUnit ?? undefined,
+          actorUserId: user.id,
         },
-      });
-
-      const currentQuantity = Number(inventory.quantity ?? 0);
-      if (currentQuantity < consumed) {
-        return {
-          status: 409,
-          payload: {
-            ok: false,
-            errors: [{ field: 'inventory', message: 'Insufficient stock' }],
-          },
-        };
-      }
-
-      const remainingQuantity = currentQuantity - consumed;
-      const costPerUnit = Number(inventory.costPerUnit ?? 0);
-      const cost = consumed * costPerUnit;
-
-      const usage = await tx.jobMaterialUsage.create({
-        data: {
-          jobId,
-          materialId,
-          formatId: effectiveFormatId,
-          width_mm: effectiveWidth ?? null,
-          height_mm: effectiveHeight ?? null,
-          area_m2: computation.area_m2,
-          length_m: computation.length_m,
-          quantityUsed: consumed,
-          unit: computation.unit,
-          cost: new Prisma.Decimal(cost.toFixed(2)),
-        },
-      });
-
-      const updated = await tx.inventoryItem.update({
-        where: { materialId },
-        data: {
-          quantity: remainingQuantity,
-          unit: normalizeMaterialUnit(material.unit ?? 'unit'),
-          costPerUnit: new Prisma.Decimal(String(costPerUnit)),
-        },
-      });
-
-      return {
-        ok: true,
-        usage: {
-          id: usage.id,
-          consumed,
-          unit: computation.unit,
-          cost: Number(usage.cost),
-          remainingInventory: Number(updated.quantity),
-        },
-      };
+        gateway,
+      );
     });
 
-    if ('status' in result && result.status === 409) {
-      return NextResponse.json(result.payload, { status: 409 });
+    if (!result.ok) {
+      if (result.status === 409) {
+        return NextResponse.json(result.payload, { status: 409 });
+      }
+
+      return createErrorResponse(result.payload.errors[0]?.message ?? 'Eroare la consumul materialului', result.status);
     }
 
     return NextResponse.json(result, { status: 201 });

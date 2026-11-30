@@ -12,7 +12,7 @@
 
 import { BackupEngine } from './useBackupEngine';
 import { RestoreEngine } from './useRestore';
-import { BackupMonitoring, AlertSeverity } from './useBackupMonitoring';
+import { BackupMonitoring, AlertSeverity, AlertType } from './useBackupMonitoring';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 
@@ -117,7 +117,7 @@ export class BackupRestoreTester {
       logger.info('BackupTest', 'Test suite completed', { passed, failed, duration });
 
       return suite;
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupTest', 'Test suite failed', { error });
       throw error;
     }
@@ -145,9 +145,7 @@ export class BackupRestoreTester {
           slug: 'test-product-' + Date.now(),
           description: 'Test product for backup verification',
           price: 99.99,
-          stock: 10,
-          status: 'ACTIVE',
-          categoryId: 1, // Assumes category exists
+          categoryId: '1', // Assumes category exists
         },
       });
 
@@ -192,7 +190,7 @@ export class BackupRestoreTester {
           dataIntegrity: errors.length === 0,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -265,7 +263,7 @@ export class BackupRestoreTester {
           dataIntegrity: errors.length === 0,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -342,7 +340,7 @@ export class BackupRestoreTester {
           dataIntegrity: errors.length === 0,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -388,7 +386,7 @@ export class BackupRestoreTester {
           dataIntegrity: testResult,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -418,9 +416,7 @@ export class BackupRestoreTester {
           slug: 'granular-test-' + Date.now(),
           description: 'Test granular restore',
           price: 49.99,
-          stock: 5,
-          status: 'ACTIVE',
-          categoryId: 1,
+          categoryId: '1',
         },
       });
 
@@ -473,7 +469,7 @@ export class BackupRestoreTester {
           dataIntegrity: errors.length === 0,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -515,7 +511,7 @@ export class BackupRestoreTester {
 
       // Step 4: Decrypt
       const decrypted = testFile + '.dec';
-      await RestoreEngine['decryptFile'](encrypted, decrypted);
+      await BackupEngine.decryptFile(encrypted, decrypted);
 
       // Step 5: Verify decrypted matches original
       const decryptedContent = await fs.readFile(decrypted, 'utf-8');
@@ -540,7 +536,7 @@ export class BackupRestoreTester {
           dataIntegrity: errors.length === 0,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -585,7 +581,7 @@ export class BackupRestoreTester {
 
       // Step 4: Decompress
       const decompressed = testFile + '.dec';
-      await RestoreEngine['decompressFile'](compressed, decompressed);
+      await BackupEngine.decompressFile(compressed, decompressed);
 
       // Step 5: Verify content matches
       const decompressedContent = await fs.readFile(decompressed, 'utf-8');
@@ -613,7 +609,7 @@ export class BackupRestoreTester {
           },
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -662,7 +658,7 @@ export class BackupRestoreTester {
           dataIntegrity: integrity,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -723,7 +719,7 @@ export class BackupRestoreTester {
           restoredItems: deleted,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -754,7 +750,7 @@ export class BackupRestoreTester {
       }
 
       // Step 2: Verify storage info
-      const storage = await BackupMonitoring.getStorageInfo();
+      const storage = await BackupMonitoring.getStorageStats();
 
       if (storage.usagePercent > 90) {
         errors.push(`Storage critically low: ${storage.usagePercent.toFixed(2)}%`);
@@ -771,10 +767,10 @@ export class BackupRestoreTester {
         errors,
         warnings,
         details: {
-          dataIntegrity: health.status === 'healthy',
+          dataIntegrity: health.healthy,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       errors.push(`Exception: ${error instanceof Error ? error.message : String(error)}`);
       return {
         testName,
@@ -894,7 +890,7 @@ export async function runBackupTests() {
       console.log('✅ All tests passed!');
       process.exit(0);
     }
-  } catch (_error) {
+  } catch (error) {
     console.error('Test suite failed:', error);
     process.exit(1);
   }

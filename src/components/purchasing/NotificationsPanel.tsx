@@ -23,7 +23,7 @@ export function NotificationsPanel() {
         const data = await response.json();
         const notifications = Array.isArray(data.notifications) ? data.notifications : [];
         setItems(notifications);
-      } catch (_error) {
+      } catch (error) {
         setItems([]);
       } finally {
         setLoading(false);

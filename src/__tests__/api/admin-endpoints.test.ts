@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { NextRequest } from 'next/server';
 import { GET as getRevenue } from '@/app/api/admin/stats/revenue/route';
 import { GET as getSchedule } from '@/app/api/admin/production/schedule/route';
@@ -19,6 +20,9 @@ vi.mock('@/lib/prisma', () => ({
       findMany: vi.fn()
     },
     product: {
+      findMany: vi.fn()
+    },
+    material: {
       findMany: vi.fn()
     }
   }
@@ -45,17 +49,81 @@ describe('Revenue Stats API', () => {
     const mockOrders = [
       {
         id: '1',
-        total: 100,
+        orderNumber: 'ORD-1',
+        customerId: null,
+        customerName: 'Customer 1',
+        customerEmail: 'customer1@test.com',
+        customerPhone: null,
+        source: 'ONLINE',
+        channel: 'WEB',
+        status: 'DELIVERED',
+        paymentStatus: 'PAID',
+        paymentMethod: 'CARD',
+        deliveryStatus: 'delivered',
+        deliveryMethod: 'pickup',
+        deliveryAddress: null,
+        city: null,
+        country: 'Moldova',
+        postalCode: null,
+        novaPoshtaWarehouse: null,
+        trackingNumber: null,
+        paynetSessionId: null,
+        totalPrice: new Prisma.Decimal(100),
+        subtotal: new Prisma.Decimal(100),
+        discount: new Prisma.Decimal(0),
+        vat: null,
+        shippingCost: new Prisma.Decimal(0),
+        currency: 'MDL',
+        dueDate: null,
+        estimatedDeliveryDate: null,
+        internalNotes: null,
+        companyName: null,
+        taxId: null,
+        userId: null,
+        assignedToUserId: null,
         createdAt: new Date('2026-01-15'),
-        status: 'DELIVERED'
+        updatedAt: new Date('2026-01-15'),
+        total: 100,
       },
       {
         id: '2',
-        total: 200,
+        orderNumber: 'ORD-2',
+        customerId: null,
+        customerName: 'Customer 2',
+        customerEmail: 'customer2@test.com',
+        customerPhone: null,
+        source: 'ONLINE',
+        channel: 'WEB',
+        status: 'DELIVERED',
+        paymentStatus: 'PAID',
+        paymentMethod: 'CARD',
+        deliveryStatus: 'delivered',
+        deliveryMethod: 'pickup',
+        deliveryAddress: null,
+        city: null,
+        country: 'Moldova',
+        postalCode: null,
+        novaPoshtaWarehouse: null,
+        trackingNumber: null,
+        paynetSessionId: null,
+        totalPrice: new Prisma.Decimal(200),
+        subtotal: new Prisma.Decimal(200),
+        discount: new Prisma.Decimal(0),
+        vat: null,
+        shippingCost: new Prisma.Decimal(0),
+        currency: 'MDL',
+        dueDate: null,
+        estimatedDeliveryDate: null,
+        internalNotes: null,
+        companyName: null,
+        taxId: null,
+        userId: null,
+        assignedToUserId: null,
         createdAt: new Date('2026-01-16'),
-        status: 'DELIVERED'
+        updatedAt: new Date('2026-01-16'),
+        total: 200,
       }
-    ];
+    ] as any;
 
     const { prisma } = await import('@/lib/prisma');
     vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders);
@@ -76,10 +144,10 @@ describe('Revenue Stats API', () => {
       { id: '1', total: 100, createdAt: new Date('2026-01-15'), status: 'DELIVERED' },
       { id: '2', total: 150, createdAt: new Date('2026-01-15'), status: 'DELIVERED' },
       { id: '3', total: 200, createdAt: new Date('2026-01-16'), status: 'DELIVERED' }
-    ];
+    ] as any;
 
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders);
+    vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders as any);
 
     const request = new NextRequest('http://localhost:3000/api/admin/stats/revenue?groupBy=day');
     const response = await getRevenue(request);
@@ -113,7 +181,7 @@ describe('Production Schedule API', () => {
           },
         ]
       }
-    ];
+    ] as unknown as Awaited<ReturnType<typeof prisma.order.findMany>>;
 
     const { prisma } = await import('@/lib/prisma');
     vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders);
@@ -132,31 +200,29 @@ describe('Production Schedule API', () => {
 
 describe('Low Stock API', () => {
   it('should return low stock products', async () => {
-    const mockProducts = [
+    const mockMaterials = [
       {
         id: '1',
         name: 'Canvas A4',
         sku: 'CAN-A4',
         stock: 3,
-        price: 50,
+        salePrice: 50,
         updatedAt: new Date(),
         category: { id: 'cat1', name: 'Canvas' },
-        _count: { orderItems: 10 }
       },
       {
         id: '2',
         name: 'Poster A3',
         sku: 'POS-A3',
         stock: 0,
-        price: 30,
+        salePrice: 30,
         updatedAt: new Date(),
         category: { id: 'cat2', name: 'Posters' },
-        _count: { orderItems: 5 }
       }
-    ];
+    ] as any;
 
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.product.findMany).mockResolvedValue(mockProducts);
+    vi.mocked(prisma.material.findMany).mockResolvedValue(mockMaterials);
 
     const request = new NextRequest('http://localhost:3000/api/admin/inventory/low-stock?threshold=10');
     const response = await getLowStock(request);
@@ -172,14 +238,14 @@ describe('Low Stock API', () => {
 
   it('should use default threshold of 10', async () => {
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.product.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.material.findMany).mockResolvedValue([] as any);
 
     const request = new NextRequest('http://localhost:3000/api/admin/inventory/low-stock');
     const response = await getLowStock(request);
     const data = await response.json();
 
     expect(data.threshold).toBe(10);
-    expect(prisma.product.findMany).toHaveBeenCalledWith(
+    expect(prisma.material.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           stock: { lte: 10 }

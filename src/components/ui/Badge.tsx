@@ -1,7 +1,8 @@
 import React from 'react';
 
 export interface BadgeProps {
-  children: React.ReactNode;
+  children?: React.ReactNode;
+  value?: string;
   variant?: 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info';
   size?: 'sm' | 'md' | 'lg';
   className?: string;
@@ -9,6 +10,7 @@ export interface BadgeProps {
 
 export const Badge: React.FC<BadgeProps> = ({
   children,
+  value,
   variant = 'default',
   size = 'md',
   className = '',
@@ -34,7 +36,7 @@ export const Badge: React.FC<BadgeProps> = ({
     <span
       className={`${baseStyles} ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}
     >
-      {children}
+      {children ?? value ?? ''}
     </span>
   );
 };

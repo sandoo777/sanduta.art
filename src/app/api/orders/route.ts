@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { withAuth } from '@/lib/auth-middleware';
 import { rateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { sendOrderEmails, OrderEmailData } from '@/lib/email';
-import { logger, logApiError, createErrorResponse } from '@/lib/logger';
+import { logger, logApiError } from '@/lib/logger';
 import { logAuditAction, AUDIT_ACTIONS } from '@/lib/audit-log';
 
 export const GET = withAuth(
@@ -45,7 +45,10 @@ export const GET = withAuth(
     } catch (error) {
       console.error('❌ ORDERS API ERROR:', error);
       logApiError('API:Orders', error, { action: 'fetch_orders' });
-      return createErrorResponse('Failed to fetch orders. Please try again later.', 500);
+      return NextResponse.json(
+        { error: 'Failed to fetch orders. Please try again later.' },
+        { status: 500 }
+      );
     }
   }
 );
@@ -87,12 +90,15 @@ export const POST = withAuth(
         hasName: !!customer_name, 
         hasEmail: !!customer_email 
       });
-      return createErrorResponse('Missing required fields: products, total, name, and email are required', 400);
+      return NextResponse.json(
+        { error: 'Missing required fields: products, total, name, and email are required' },
+        { status: 400 }
+      );
     }
 
     if (!Array.isArray(products) || products.length === 0) {
       logger.warn('API:Orders', 'Invalid products array');
-      return createErrorResponse('Cart is empty or invalid', 400);
+      return NextResponse.json({ error: 'Cart is empty or invalid' }, { status: 400 });
     }
 
     // Create order
@@ -190,7 +196,10 @@ export const POST = withAuth(
     return NextResponse.json({ message: 'Order submitted successfully', order }, { status: 201 });
   } catch (error) {
     logApiError('API:Orders', error, { action: 'create_order' });
-    return createErrorResponse('Failed to create order. Please try again or contact support.', 500);
+    return NextResponse.json(
+      { error: 'Failed to create order. Please try again or contact support.' },
+      { status: 500 }
+    );
   }
 }
 );

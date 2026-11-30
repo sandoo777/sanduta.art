@@ -1,0 +1,1864 @@
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index da2e006..a748e1a 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -518,6 +532,7 @@ model Material {
+   priceBreaks         MaterialPriceBreak[]
+   consumption         MaterialUsage[]
+   inventoryItem       InventoryItem?
++  stockMovements      StockMovement[]
+   jobMaterialUsages   JobMaterialUsage[]
+   productionJobs      ProductionJob[]
+   purchaseOrderLines  PurchaseOrderLine[]
+@@ -848,11 +848,51 @@ model InventoryItem {
+   costPerUnit Decimal  @default(0) @db.Decimal(10, 2)
+   updatedAt   DateTime @updatedAt
+ 
+-  material Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
++  material      Material         @relation(fields: [materialId], references: [id], onDelete: Cascade)
++  stockMovements StockMovement[]
+ 
+   @@map("inventory_items")
+ }
++
++enum StockMovementDirection {
++  IN
++  OUT
++}
++
++enum StockMovementType {
++  PURCHASE_RECEIPT
++  PRODUCTION_CONSUMPTION
++  MATERIAL_CONSUMPTION
++  INVENTORY_SYNC
++  MANUAL_ADJUSTMENT
++  RETURN
++  CANCELLATION
++}
++
++model StockMovement {
++  id             String                 @id @default(cuid())
++  materialId     String
++  inventoryItemId String?
++  direction      StockMovementDirection
++  type           StockMovementType
++  quantity       Float
++  unit           String
++  referenceType  String?
++  referenceId    String?
++  actorId        String?
++  idempotencyKey String?
++  note           String?                @db.Text
++  createdAt      DateTime               @default(now())
++
++  material      Material       @relation(fields: [materialId], references: [id], onDelete: Cascade)
++  inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
++
++  @@unique([idempotencyKey])
++  @@index([materialId, createdAt])
++  @@index([referenceType, referenceId])
++  @@map("stock_movements")
++}
++diff --git a/src/lib/stock-movements.ts b/src/lib/stock-movements.ts
+new file mode 100644
+index 0000000..ea22df0
+--- /dev/null
++++ b/src/lib/stock-movements.ts
+@@ -0,0 +1,271 @@
++import { prisma } from '@/lib/prisma';
++
++export type StockMovementDirection = 'IN' | 'OUT';
++export type StockMovementType =
++  | 'PURCHASE_RECEIPT'
++  | 'PRODUCTION_CONSUMPTION'
++  | 'MATERIAL_CONSUMPTION'
++  | 'INVENTORY_SYNC'
++  | 'MANUAL_ADJUSTMENT'
++  | 'RETURN'
++  | 'CANCELLATION';
++
++export type StockMovementAuditStatus = 'history complete' | 'history incomplete';
++
++export type StockMovementInput = {
++  materialId: string;
++  inventoryItemId?: string | null;
++  direction: StockMovementDirection;
++  type: StockMovementType;
++  quantity: number;
++  unit: string;
++  referenceType?: string | null;
++  referenceId?: string | null;
++  actorId?: string | null;
++  note?: string | null;
++  idempotencyKey?: string | null;
++};
++
++function normalizeStockMovementPayload(input: StockMovementInput) {
++  const quantity = Number(input.quantity);
++  const materialId = String(input.materialId ?? '').trim();
++
++  if (!materialId) {
++    throw new Error('Stock movement materialId is required');
++  }
++
++  if (!Number.isFinite(quantity) || quantity <= 0) {
++    throw new Error('Stock movement quantity must be a finite positive number');
++  }
++
++  const unit = (input.unit ?? 'unit').trim() || 'unit';
++  const key = (input.idempotencyKey ?? buildStockMovementIdempotencyKey(input)).trim();
++
++  return {
++    materialId,
++    inventoryItemId: input.inventoryItemId ?? null,
++    direction: input.direction,
++    type: input.type,
++    quantity,
++    unit,
++    referenceType: input.referenceType ?? null,
++    referenceId: input.referenceId ?? null,
++    actorId: input.actorId ?? null,
++    note: input.note ?? null,
++    idempotencyKey: key,
++  };
++}
++
++function samePayload(existing: Record<string, any>, normalized: ReturnType<typeof normalizeStockMovementPayload>) {
++  return (
++    existing?.materialId === normalized.materialId &&
++    existing?.direction === normalized.direction &&
++    existing?.type === normalized.type &&
++    Number(existing?.quantity ?? 0) === Number(normalized.quantity) &&
++    String(existing?.unit ?? '') === String(normalized.unit) &&
++    (existing?.referenceType ?? null) === (normalized.referenceType ?? null) &&
++    (existing?.referenceId ?? null) === (normalized.referenceId ?? null) &&
++    (existing?.inventoryItemId ?? null) === (normalized.inventoryItemId ?? null)
++  );
++}
++
++export function buildStockMovementIdempotencyKey(input: StockMovementInput) {
++  const base = [
++    String(input.materialId ?? '').trim(),
++    input.direction,
++    input.type,
++    input.referenceType ?? 'generic',
++    input.referenceId ?? 'no-reference',
++    String(Number(input.quantity)),
++    String(input.unit ?? 'unit').trim() || 'unit',
++  ].join(':');
++
++  return `stock:${base}`;
++}
++
++export async function createStockMovementRecord(input: StockMovementInput, client: any = prisma) {
++  const normalized = normalizeStockMovementPayload(input);
++  const lookup = client.stockMovement?.findUnique ?? client.stockMovement?.findFirst;
++
++  const existing = await lookup?.({
++    where: { idempotencyKey: normalized.idempotencyKey },
++    select: {
++      id: true,
++      materialId: true,
++      inventoryItemId: true,
++      direction: true,
++      type: true,
++      quantity: true,
++      unit: true,
++      referenceType: true,
++      referenceId: true,
++      idempotencyKey: true,
++    },
++  });
++
++  if (existing) {
++    if (!samePayload(existing, normalized)) {
++      throw new Error(`Stock movement idempotency key "${normalized.idempotencyKey}" was reused with a different payload`);
++    }
++    return existing;
++  }
++
++  try {
++    const created = await client.stockMovement?.create?.({
++      data: normalized,
++    });
++
++    if (created) {
++      return created;
++    }
++
++    return null;
++  } catch (error: any) {
++    if (error?.code === 'P2002' || error?.code === '23505') {
++      const duplicate = await lookup?.({
++        where: { idempotencyKey: normalized.idempotencyKey },
++        select: {
++          id: true,
++          materialId: true,
++          inventoryItemId: true,
++          direction: true,
++          type: true,
++          quantity: true,
++          unit: true,
++          referenceType: true,
++          referenceId: true,
++          idempotencyKey: true,
++        },
++      });
++
++      if (duplicate) {
++        if (!samePayload(duplicate, normalized)) {
++          throw new Error(`Stock movement idempotency key "${normalized.idempotencyKey}" was reused with a different payload`);
++        }
++        return duplicate;
++      }
++    }
++
++    throw error;
++  }
++}
++
++export async function getStockMovementAudit(
++  client: any = prisma,
++  options: {
++    openingMaterialStockById?: Record<string, number>;
++    openingInventoryQuantityById?: Record<string, number>;
++  } = {}
++) {
++  const materials = await client.material.findMany({
++    select: { id: true, name: true, stock: true },
++  });
++
++  const inventoryItems = client.inventoryItem
++    ? await client.inventoryItem.findMany({
++        select: {
++          id: true,
++          materialId: true,
++          quantity: true,
++          material: {
++            select: { name: true },
++          },
++        },
++      })
++    : [];
++
++  const movementRows = await client.stockMovement.groupBy({
++    by: ['materialId', 'direction'],
++    _sum: { quantity: true },
++  });
++
++  const inventoryMovementRows = await client.stockMovement.groupBy({
++    by: ['materialId', 'inventoryItemId', 'direction'],
++    _sum: { quantity: true },
++  });
++
++  const movementMap = new Map<string, { inbound: number; outbound: number }>();
++  const inventoryMovementMap = new Map<string, { inbound: number; outbound: number }>();
++
++  for (const row of movementRows) {
++    const materialId = String(row.materialId);
++    const qty = Number(row._sum?.quantity ?? 0);
++    const direction = String(row.direction);
++    const current = movementMap.get(materialId) ?? { inbound: 0, outbound: 0 };
++
++    if (direction === 'IN') {
++      current.inbound = qty;
++    } else if (direction === 'OUT') {
++      current.outbound = qty;
++    }
++
++    movementMap.set(materialId, current);
++  }
++
++  for (const row of inventoryMovementRows) {
++    const key = row.inventoryItemId ? String(row.inventoryItemId) : `material:${String(row.materialId)}`;
++    const qty = Number(row._sum?.quantity ?? 0);
++    const direction = String(row.direction);
++    const current = inventoryMovementMap.get(key) ?? { inbound: 0, outbound: 0 };
++
++    if (direction === 'IN') {
++      current.inbound = qty;
++    } else if (direction === 'OUT') {
++      current.outbound = qty;
++    }
++
++    inventoryMovementMap.set(key, current);
++  }
++
++  const materialAudit = materials.map((material: { id: string; name: string; stock: number | string }) => {
++    const ledger = movementMap.get(material.id) ?? { inbound: 0, outbound: 0 };
++    const currentStock = Number(material.stock ?? 0);
++    const ledgerDelta = ledger.inbound - ledger.outbound;
++    const openingBalance = options.openingMaterialStockById?.[material.id];
++    const historyStatus: StockMovementAuditStatus = openingBalance === undefined ? 'history incomplete' : 'history complete';
++    const expectedStock = openingBalance !== undefined ? openingBalance + ledgerDelta : null;
++    const isDiscrepancy = expectedStock !== null ? Math.abs(currentStock - expectedStock) > 0.0001 : false;
++
++    return {
++      entityType: 'material',
++      entityId: material.id,
++      materialId: material.id,
++      materialName: material.name,
++      currentStock,
++      ledgerIn: ledger.inbound,
++      ledgerOut: ledger.outbound,
++      ledgerDelta,
++      difference: currentStock - ledgerDelta,
++      openingBalance: openingBalance ?? null,
++      historyStatus,
++      isDiscrepancy, 
++    };
++  });
++
++  const inventoryAudit = inventoryItems.map((item: { id: string; materialId: string; quantity: number | string; material: { name: string } }) => {
++    const ledger = inventoryMovementMap.get(item.id) ?? { inbound: 0, outbound: 0 };
++    const currentQuantity = Number(item.quantity ?? 0);
++    const ledgerDelta = ledger.inbound - ledger.outbound;
++    const openingBalance = options.openingInventoryQuantityById?.[item.id];
++    const historyStatus: StockMovementAuditStatus = openingBalance === undefined ? 'history incomplete' : 'history complete';
++    const expectedQuantity = openingBalance !== undefined ? openingBalance + ledgerDelta : null;
++    const isDiscrepancy = expectedQuantity !== null ? Math.abs(currentQuantity - expectedQuantity) > 0.0001 : false;
++
++    return {
++      entityType: 'inventoryItem',
++      entityId: item.id,
++      materialId: item.materialId,
++      materialName: item.material?.name ?? null,
++      currentStock: currentQuantity,
++      ledgerIn: ledger.inbound,
++      ledgerOut: ledger.outbound,
++      ledgerDelta,
++      difference: currentQuantity - ledgerDelta,
++      openingBalance: openingBalance ?? null,
++      historyStatus,
++      isDiscrepancy,
++    };
++  });
++
++  return [...materialAudit, ...inventoryAudit];
++}
+diff --git a/src/app/api/admin/materials/[id]/consume/route.ts b/src/app/api/admin/materials/[id]/consume/route.ts
+index 26b5aa2..ab31acd 100644
+--- a/src/app/api/admin/materials/[id]/consume/route.ts
++++ b/src/app/api/admin/materials/[id]/consume/route.ts
+@@ -2,6 +2,7 @@ import { MaterialUnit, Prisma } from '@prisma/client';
+ import { NextRequest, NextResponse } from 'next/server';
+ import { requireRole } from '@/lib/auth-helpers';
+ import { createErrorResponse, logApiError, logger } from '@/lib/logger';
++import { createStockMovementRecord } from '@/lib/stock-movements';
+ import { calculateConsumptionCost, convertMaterialQuantity } from '@/modules/materials/pricing';
+ import { prisma } from '@/lib/prisma';
+ 
+@@ -154,8 +155,26 @@ export async function POST(
+     );
+     const newStock = material.stock - totalUsedInStockUnit;
+ 
+-    const result = await prisma.$transaction([
+-      prisma.materialUsage.create({
++    const result = await prisma.$transaction(async (tx) => {
++      const movementKey = `material-consumption:${id}:${jobId}:${totalUsedInStockUnit}`;
++
++      await createStockMovementRecord(
++        {
++          materialId: id,
++          direction: 'OUT',
++          type: 'MATERIAL_CONSUMPTION',
++          quantity: totalUsedInStockUnit,
++          unit: material.unit,
++          referenceType: 'production_job',
++          referenceId: jobId,
++          actorId: user.id,
++          note: 'Material consumption from admin route',
++          idempotencyKey: movementKey,
++        },
++        tx as any
++      );
++
++      const materialUsage = await tx.materialUsage.create({
+         data: {
+           materialId: id,
+           jobId,
+@@ -165,12 +184,15 @@ export async function POST(
+           totalUsed: pricing.totalUsed,
+           cost: new Prisma.Decimal(pricing.totalCost),
+         },
+-      }),
+-      prisma.material.update({
++      });
++
++      const updatedMaterial = await tx.material.update({
+         where: { id },
+         data: { stock: newStock },
+-      }),
+-    ]);
++      });
++
++      return [materialUsage, updatedMaterial];
++    });
+ 
+     const [materialUsage, updatedMaterial] = result;
+ 
+diff --git a/src/app/api/purchase-orders/[id]/receive/route.ts b/src/app/api/purchase-orders/[id]/receive/route.ts
+index 747bd93..f399570 100644
+--- a/src/app/api/purchase-orders/[id]/receive/route.ts
++++ b/src/app/api/purchase-orders/[id]/receive/route.ts
+@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
+ import { requireRole } from '@/lib/auth-helpers';
+ import { prisma } from '@/lib/prisma';
+ import { createErrorResponse, logApiError, logger } from '@/lib/logger';
++import { createStockMovementRecord } from '@/lib/stock-movements';
+ import { applyPoStatusTransition } from '@/modules/purchasing/reorder';
+ 
+ export async function POST(
+@@ -26,24 +27,48 @@ export async function POST(
+     }
+ 
+     for (const item of receivedQuantities as Array<{ materialId: string; quantity: number }>) {
+-      const inventoryItem = await prisma.inventoryItem.upsert({
+-        where: { materialId: item.materialId },
+-        update: {
+-          quantity: { increment: Number(item.quantity ?? 0) },
+-        },
+-        create: {
+-          materialId: item.materialId,
+-          quantity: Number(item.quantity ?? 0),
+-          unit: 'unit',
+-          costPerUnit: 0,
+-        },
+-      });
++      const quantity = Number(item.quantity ?? 0);
++      if (!item.materialId || !Number.isFinite(quantity) || quantity <= 0) {
++        continue;
++      }
++
++      await prisma.$transaction(async (tx) => {
++        const movementKey = `po-receipt:${id}:${item.materialId}:${quantity}`;
++
++        await createStockMovementRecord(
++          {
++            materialId: item.materialId,
++            inventoryItemId: null,
++            direction: 'IN',
++            type: 'PURCHASE_RECEIPT',
++            quantity,
++            unit: 'unit',
++            referenceType: 'purchase_order',
++            referenceId: id,
++            actorId: 'system',
++            note: 'Purchase order receipt',
++            idempotencyKey: movementKey,
++          },
++          tx as any
++        );
++
++        const inventoryItem = await (tx as any).inventoryItem.upsert({
++          where: { materialId: item.materialId },
++          update: {
++            quantity: { increment: quantity },
++          },
++          create: {
++            materialId: item.materialId,
++            quantity,
++            unit: 'unit',
++            costPerUnit: 0,
++          },
++        });
+ 
+-      await prisma.inventoryItem.update({
+-        where: { id: inventoryItem.id },
+-        data: {
+-          quantity: Number(inventoryItem.quantity) + Number(item.quantity ?? 0),
+-        },
++        await (tx as any).stockMovement?.updateMany?.({
++          where: { idempotencyKey: movementKey },
++          data: { inventoryItemId: inventoryItem.id },
++        });
+       });
+     }
+ 
+diff --git a/src/app/api/jobs/[jobId]/consume-material/route.ts b/src/app/api/jobs/[jobId]/consume-material/route.ts
+index ae9cbf2..940fe04 100644
+--- a/src/app/api/jobs/[jobId]/consume-material/route.ts
++++ b/src/app/api/jobs/[jobId]/consume-material/route.ts
+@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
+ import { requireRole } from '@/lib/auth-helpers';
+ import { prisma } from '@/lib/prisma';
+ import { createErrorResponse, logApiError, logger } from '@/lib/logger';
++import { createStockMovementRecord } from '@/lib/stock-movements';
+ import { calculateMaterialConsumption, normalizeMaterialUnit, toAreaM2 } from '@/modules/materials/inventory';
+ 
+ const asNumber = (value: unknown) => {
+@@ -15,8 +16,11 @@ export async function POST(
+   request: NextRequest,
+   { params }: { params: Promise<{ jobId: string }> }
+ ) {
++  let jobId: string | null = null;
++
+   try {
+-    const { jobId } = await params;
++    const resolvedParams = await params;
++    jobId = resolvedParams.jobId;
+     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
+     if (error) return error;
+ 
+@@ -42,6 +46,13 @@ export async function POST(
+     }
+ 
+     const result = await prisma.$transaction(async (tx) => {
++      await tx.$queryRaw<Array<{ id: string }>>`
++        SELECT id
++        FROM "production_jobs"
++        WHERE id = ${jobId}
++        FOR UPDATE
++      `;
++
+       const job = await tx.productionJob.findUnique({ where: { id: jobId } });
+       if (!job) {
+         throw new Error('Job not found');
+@@ -94,6 +105,21 @@ export async function POST(
+         consumed = requestedQuantity;
+       }
+ 
++      const existingUsage = await tx.jobMaterialUsage.findFirst({
++        where: { jobId, materialId },
++        select: { id: true },
++      });
++
++      if (existingUsage) {
++        return {
++          status: 409,
++          payload: {
++            ok: false,
++            errors: [{ field: 'material', message: 'Material already consumed for this job' }],
++          },
++        };
++      }
++
+       const inventory = await tx.inventoryItem.upsert({
+         where: { materialId },
+         update: {},
+@@ -116,23 +142,96 @@ export async function POST(
+         };
+       }
+ 
++      await createStockMovementRecord(
++        {
++          materialId,
++          inventoryItemId: inventory.id,
++          direction: 'OUT',
++          type: 'PRODUCTION_CONSUMPTION',
++          quantity: consumed,
++          unit: normalizeMaterialUnit(material.unit ?? 'unit'),
++          referenceType: 'production_job',
++          referenceId: jobId,
++          actorId: user.id,
++          note: 'Production material consumption',
++          idempotencyKey: `job-consumption:${jobId}:${materialId}:${consumed}`,
++        },
++        tx as any
++      );
++
++      const inventoryUpdate = await tx.inventoryItem.updateMany({
++        where: { materialId, quantity: { gte: consumed } },
++        data: { quantity: { decrement: consumed } },
++      });
++
++      if (inventoryUpdate.count !== 1) {
++        return {
++          status: 409,
++          payload: {
++            ok: false,
++            errors: [{ field: 'inventory', message: 'Insufficient stock' }],
++          },
++        };
++      }
++
++      const materialStockUpdate = await tx.material.updateMany({
++        where: { id: materialId, stock: { gte: consumed } },
++        data: { stock: { decrement: consumed } },
++      });
++
++      if (materialStockUpdate.count !== 1) {
++        return {
++          status: 409,
++          payload: {
++            ok: false,
++            errors: [{ field: 'inventory', message: 'Insufficient stock' }],
++          },
++        };
++      }
++
+       const remainingQuantity = currentQuantity - consumed;
+       const costPerUnit = Number(inventory.costPerUnit ?? 0);
+       const cost = consumed * costPerUnit;
+ 
+-      const usage = await tx.jobMaterialUsage.create({
+-        data: {
+-          jobId,
+-          materialId,
+-          formatId: effectiveFormatId,
+-          width_mm: effectiveWidth ?? null,
+-          height_mm: effectiveHeight ?? null,
+-          area_m2: computation.area_m2,
+-          length_m: computation.length_m,
+-          quantityUsed: consumed,
+-          unit: computation.unit,
+-          cost: new Prisma.Decimal(cost.toFixed(2)),
+-        },
++      let usage;
++      try {
++        usage = await tx.jobMaterialUsage.create({
++          data: {
++            jobId,
++            materialId,
++            formatId: effectiveFormatId,
++            width_mm: effectiveWidth ?? null,
++            height_mm: effectiveHeight ?? null,
++            area_m2: computation.area_m2,
++            length_m: computation.length_m,
++            quantityUsed: consumed,
++            unit: computation.unit,
++            cost: new Prisma.Decimal(cost.toFixed(2)),
++          },
++        });
++      } catch (error) {
++        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
++          return {
++            status: 409,
++            payload: {
++              ok: false,
++              errors: [{ field: 'material', message: 'Material already consumed for this job' }],
++            },
++          };
++        }
++
++        throw error;
++      }
++
++      const usageTotal = await tx.jobMaterialUsage.aggregate({
++        where: { jobId },
++        _sum: { cost: true },
++      });
++
++      const reconciledActualCost = usageTotal._sum.cost ?? new Prisma.Decimal(0);
++      await tx.productionJob.update({
++        where: { id: jobId },
++        data: { actualCost: reconciledActualCost },
+       });
+ 
+       const updated = await tx.inventoryItem.update({
+diff --git a/src/app/api/inventory/audit/route.ts b/src/app/api/inventory/audit/route.ts
+new file mode 100644
+index 0000000..c27214d
+--- /dev/null
++++ b/src/app/api/inventory/audit/route.ts
+@@ -0,0 +1,24 @@
++import { NextRequest, NextResponse } from 'next/server';
++import { requireRole } from '@/lib/auth-helpers';
++import { prisma } from '@/lib/prisma';
++import { createErrorResponse, logApiError } from '@/lib/logger';
++import { getStockMovementAudit } from '@/lib/stock-movements';
++
++export async function GET(request: NextRequest) {
++  try {
++    const { error } = await requireRole(['ADMIN', 'MANAGER']);
++    if (error) return error;
++
++    const rows = await getStockMovementAudit(prisma as any);
++
++    return NextResponse.json({
++      ok: true,
++      items: rows,
++      differences: rows.filter((item) => item.historyStatus === 'history complete' && item.isDiscrepancy),
++      warnings: rows.filter((item) => item.historyStatus === 'history incomplete'),
++    });
++  } catch (error) {
++    logApiError('API:Inventory:Audit', error);
++    return createErrorResponse('Auditul inventarului a eÈ™uat', 500);
++  }
++}
+diff --git a/prisma/migrations/20261029120000_add_stock_movement_idempotency_unique/migration.sql b/prisma/migrations/20261029120000_add_stock_movement_idempotency_unique/migration.sql
+new file mode 100644
+index 0000000..2108bbb
+--- /dev/null
++++ b/prisma/migrations/20261029120000_add_stock_movement_idempotency_unique/migration.sql
+@@ -0,0 +1,5 @@
++-- Ensure each stock movement has a single logical idempotency key across the ledger.
++-- This is required to prevent duplicate stock updates when the same logical operation is retried.
++-- The migration is intentionally not executed in this workspace; apply it only in a controlled environment.
++CREATE UNIQUE INDEX IF NOT EXISTS "stock_movements_idempotency_key_key"
++ON "stock_movements" ("idempotencyKey");
+diff --git a/src/__tests__/stock-movement-ledger.test.ts b/src/__tests__/stock-movement-ledger.test.ts
+new file mode 100644
+index 0000000..f11143f
+--- /dev/null
++++ b/src/__tests__/stock-movement-ledger.test.ts
+@@ -0,0 +1,195 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { Prisma } from '@prisma/client';
++import { createStockMovementRecord, getStockMovementAudit } from '@/lib/stock-movements';
++
++describe('stock movement ledger', () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++  });
++
++  it('marks the audit as history incomplete when no opening stock is known', async () => {
++    const client = {
++      material: {
++        findMany: vi.fn().mockResolvedValue([
++          { id: 'mat-1', name: 'Paper', stock: 18 },
++        ]),
++      },
++      stockMovement: {
++        groupBy: vi.fn().mockResolvedValue([
++          { materialId: 'mat-1', direction: 'IN', _sum: { quantity: 25 } },
++          { materialId: 'mat-1', direction: 'OUT', _sum: { quantity: 7 } },
++        ]),
++      },
++    } as any;
++
++    const audit = await getStockMovementAudit(client);
++
++    expect(audit).toHaveLength(1);
++    expect(audit[0].ledgerIn).toBe(25);
++    expect(audit[0].ledgerOut).toBe(7);
++    expect(audit[0].ledgerDelta).toBe(18);
++    expect(audit[0].historyStatus).toBe('history incomplete');
++    expect(audit[0].isDiscrepancy).toBe(false);
++  });
++
++  it('skips duplicate stock movements when the idempotency key already exists', async () => {
++    const existing = {
++      id: 'mov-existing',
++      materialId: 'mat-1',
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 5,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      idempotencyKey: 'stock:mat-1:IN:PURCHASE_RECEIPT:purchase_order:po-1:5:unit',
++    };
++    const client = {
++      stockMovement: {
++        findUnique: vi.fn().mockResolvedValue(existing),
++        create: vi.fn(),
++      },
++    } as any;
++
++    const result = await createStockMovementRecord({
++      materialId: 'mat-1',
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 5,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      actorId: 'user-1',
++    }, client);
++
++    expect(client.stockMovement.findUnique).toHaveBeenCalledWith({
++      where: { idempotencyKey: expect.stringContaining('stock:mat-1:IN:PURCHASE_RECEIPT:purchase_order:po-1:5:unit') },
++      select: expect.any(Object),
++    });
++    expect(client.stockMovement.create).not.toHaveBeenCalled();
++    expect(result).toEqual(existing);
++  });
++
++  it('keeps material and inventory reconciliation separate', async () => {
++    const client = {
++      material: {
++        findMany: vi.fn().mockResolvedValue([
++          { id: 'mat-1', name: 'Paper', stock: 12 },
++        ]),
++      },
++      inventoryItem: {
++        findMany: vi.fn().mockResolvedValue([
++          { id: 'inv-1', materialId: 'mat-1', quantity: 8, material: { name: 'Paper' } },
++        ]),
++      },
++      stockMovement: {
++        groupBy: vi.fn().mockResolvedValue([
++          { materialId: 'mat-1', inventoryItemId: 'inv-1', direction: 'IN', _sum: { quantity: 10 } },
++          { materialId: 'mat-1', inventoryItemId: 'inv-1', direction: 'OUT', _sum: { quantity: 2 } },
++        ]),
++      },
++    } as any;
++
++    const audit = await getStockMovementAudit(client);
++
++    expect(audit.some((row) => row.entityType === 'material')).toBe(true);
++    expect(audit.some((row) => row.entityType === 'inventoryItem')).toBe(true);
++    expect(audit.find((row) => row.entityType === 'material')?.historyStatus).toBe('history incomplete');
++    expect(audit.find((row) => row.entityType === 'inventoryItem')?.historyStatus).toBe('history incomplete');
++  });
++
++  it('detects a real discrepancy when opening balance and complete history are known', async () => {
++    const client = {
++      material: {
++        findMany: vi.fn().mockResolvedValue([
++          { id: 'mat-1', name: 'Paper', stock: 40 },
++        ]),
++      },
++      inventoryItem: {
++        findMany: vi.fn().mockResolvedValue([]),
++      },
++      stockMovement: {
++        groupBy: vi.fn().mockResolvedValue([
++          { materialId: 'mat-1', direction: 'IN', _sum: { quantity: 20 } },
++          { materialId: 'mat-1', direction: 'OUT', _sum: { quantity: 5 } },
++        ]),
++      },
++    } as any;
++
++    const audit = await getStockMovementAudit(client, {
++      openingMaterialStockById: { 'mat-1': 20 },
++    });
++
++    expect(audit[0].historyStatus).toBe('history complete');
++    expect(audit[0].isDiscrepancy).toBe(true);
++    expect(audit[0].difference).toBe(40 - 15);
++  });
++
++  it('rejects the same idempotency key when the payload changes', async () => {
++    const client = {
++      stockMovement: {
++        findUnique: vi.fn().mockResolvedValue({
++          id: 'mov-existing',
++          materialId: 'mat-1',
++          direction: 'IN',
++          type: 'PURCHASE_RECEIPT',
++          quantity: 5,
++          unit: 'unit',
++          referenceType: 'purchase_order',
++          referenceId: 'po-1',
++          idempotencyKey: 'stock:mat-1:IN:PURCHASE_RECEIPT:purchase_order:po-1:5:unit',
++        }),
++        create: vi.fn(),
++      },
++    } as any;
++
++    await expect(createStockMovementRecord({
++      materialId: 'mat-1',
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 6,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      actorId: 'user-1',
++      idempotencyKey: 'stock:mat-1:IN:PURCHASE_RECEIPT:purchase_order:po-1:5:unit',
++    }, client)).rejects.toThrow(/reused with a? different payload|conflicting payload/i);
++  });
++
++  it('treats a duplicate insert race as an idempotent replay instead of a second ledger mutation', async () => {
++    const existing = {
++      id: 'mov-existing',
++      materialId: 'mat-1',
++      inventoryItemId: null,
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 5,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      idempotencyKey: 'stock:mat-1:IN:PURCHASE_RECEIPT:purchase_order:po-1:5:unit',
++    };
++    const client = {
++      stockMovement: {
++        findUnique: vi.fn()
++          .mockResolvedValueOnce(null)
++          .mockResolvedValueOnce(existing),
++        create: vi.fn().mockRejectedValue(new Prisma.PrismaClientKnownRequestError('duplicate key', { code: 'P2002', clientVersion: '1.0.0' })),
++      },
++    } as any;
++
++    const result = await createStockMovementRecord({
++      materialId: 'mat-1',
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 5,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      actorId: 'user-1',
++    }, client);
++
++    expect(result).toEqual(existing);
++    expect(client.stockMovement.create).toHaveBeenCalledTimes(1);
++  });
++});
+diff --git a/src/__tests__/purchase-order-receive.test.ts b/src/__tests__/purchase-order-receive.test.ts
+new file mode 100644
+index 0000000..77e1ef3
+--- /dev/null
++++ b/src/__tests__/purchase-order-receive.test.ts
+@@ -0,0 +1,208 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { NextRequest } from 'next/server';
++
++const mocks = vi.hoisted(() => ({
++  requireRole: vi.fn(),
++  createErrorResponse: vi.fn((message: string, status: number) =>
++    new Response(JSON.stringify({ error: message }), {
++      status,
++      headers: { 'content-type': 'application/json' },
++    })
++  ),
++  logApiError: vi.fn(),
++  logger: {
++    info: vi.fn(),
++    error: vi.fn(),
++    warn: vi.fn(),
++  },
++  purchaseOrderFindUnique: vi.fn(),
++  purchaseOrderUpdate: vi.fn(),
++  purchaseOrderEventCreate: vi.fn(),
++  inventoryUpsert: vi.fn(),
++  inventoryUpdate: vi.fn(),
++  stockMovementCreate: vi.fn(),
++  stockMovementFindFirst: vi.fn(),
++  prismaTransaction: vi.fn(),
++}));
++
++vi.mock('@/lib/auth-helpers', () => ({
++  requireRole: mocks.requireRole.mockResolvedValue({
++    user: { id: 'user-1', role: 'ADMIN', email: 'admin@test.local' },
++    error: null,
++  }),
++}));
++
++vi.mock('@/lib/logger', () => ({
++  createErrorResponse: mocks.createErrorResponse,
++  logApiError: mocks.logApiError,
++  logger: mocks.logger,
++}));
++
++vi.mock('@/lib/prisma', () => ({
++  prisma: {
++    $transaction: mocks.prismaTransaction,
++    purchaseOrder: {
++      findUnique: mocks.purchaseOrderFindUnique,
++      update: mocks.purchaseOrderUpdate,
++    },
++    purchaseOrderEvent: {
++      create: mocks.purchaseOrderEventCreate,
++    },
++    inventoryItem: {
++      upsert: mocks.inventoryUpsert,
++      update: mocks.inventoryUpdate,
++    },
++    stockMovement: {
++      findFirst: mocks.stockMovementFindFirst,
++      create: mocks.stockMovementCreate,
++    },
++  },
++}));
++
++import { POST } from '@/app/api/purchase-orders/[id]/receive/route';
++import { prisma } from '@/lib/prisma';
++
++describe('POST /api/purchase-orders/[id]/receive', () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++    mocks.purchaseOrderFindUnique.mockReset();
++    mocks.purchaseOrderUpdate.mockReset();
++    mocks.purchaseOrderEventCreate.mockReset();
++    mocks.inventoryUpsert.mockReset();
++    mocks.inventoryUpdate.mockReset();
++    mocks.stockMovementCreate.mockReset();
++    mocks.stockMovementFindFirst.mockReset();
++    mocks.prismaTransaction.mockReset();
++  });
++
++  it('increments inventory exactly once for each received quantity and records a stock movement', async () => {
++    mocks.purchaseOrderFindUnique.mockResolvedValue({
++      id: 'po-1',
++      status: 'SENT',
++      lines: [],
++    });
++    mocks.purchaseOrderUpdate.mockResolvedValue({ id: 'po-1', status: 'RECEIVED' });
++    mocks.inventoryUpsert.mockResolvedValue({
++      id: 'inv-1',
++      materialId: 'mat-1',
++      quantity: 10,
++    });
++    mocks.stockMovementFindFirst.mockResolvedValue(null);
++    mocks.stockMovementCreate.mockResolvedValue({ id: 'mov-1' });
++    mocks.prismaTransaction.mockImplementation(async (cb: any) => cb({
++      inventoryItem: {
++        upsert: mocks.inventoryUpsert,
++      },
++      stockMovement: {
++        findFirst: mocks.stockMovementFindFirst,
++        create: mocks.stockMovementCreate,
++      },
++    }));
++
++    const response = await POST(
++      new NextRequest('http://localhost/api/purchase-orders/po-1/receive', {
++        method: 'POST',
++        body: JSON.stringify({
++          receivedQuantities: [{ materialId: 'mat-1', quantity: 5 }],
++        }),
++        headers: { 'Content-Type': 'application/json' },
++      }),
++      { params: Promise.resolve({ id: 'po-1' }) } as any
++    );
++
++    const json = await response.json();
++
++    expect(json.ok).toBe(true);
++    expect(mocks.inventoryUpsert).toHaveBeenCalledTimes(1);
++    expect(mocks.inventoryUpsert.mock.calls[0][0].update.quantity).toEqual({ increment: 5 });
++    expect(mocks.stockMovementCreate).toHaveBeenCalledTimes(1);
++    expect(mocks.stockMovementCreate.mock.calls[0][0].data.direction).toBe('IN');
++    expect(mocks.stockMovementCreate.mock.calls[0][0].data.type).toBe('PURCHASE_RECEIPT');
++    expect(mocks.inventoryUpdate).not.toHaveBeenCalled();
++    expect((prisma.inventoryItem as any).update).not.toHaveBeenCalled();
++  });
++
++  it('skips duplicate stock movements when the idempotency key already exists', async () => {
++    mocks.purchaseOrderFindUnique.mockResolvedValue({
++      id: 'po-1',
++      status: 'SENT',
++      lines: [],
++    });
++    mocks.purchaseOrderUpdate.mockResolvedValue({ id: 'po-1', status: 'RECEIVED' });
++    mocks.inventoryUpsert.mockResolvedValue({
++      id: 'inv-1',
++      materialId: 'mat-1',
++      quantity: 10,
++    });
++    mocks.stockMovementFindFirst.mockResolvedValue({
++      id: 'existing-movement',
++      materialId: 'mat-1',
++      inventoryItemId: null,
++      direction: 'IN',
++      type: 'PURCHASE_RECEIPT',
++      quantity: 5,
++      unit: 'unit',
++      referenceType: 'purchase_order',
++      referenceId: 'po-1',
++      idempotencyKey: 'po-receipt:po-1:mat-1:5',
++    });
++    mocks.prismaTransaction.mockImplementation(async (cb: any) => cb({
++      inventoryItem: {
++        upsert: mocks.inventoryUpsert,
++      },
++      stockMovement: {
++        findFirst: mocks.stockMovementFindFirst,
++        create: mocks.stockMovementCreate,
++        updateMany: vi.fn(),
++      },
++    }));
++
++    const response = await POST(
++      new NextRequest('http://localhost/api/purchase-orders/po-1/receive', {
++        method: 'POST',
++        body: JSON.stringify({
++          receivedQuantities: [{ materialId: 'mat-1', quantity: 5 }],
++        }),
++        headers: { 'Content-Type': 'application/json' },
++      }),
++      { params: Promise.resolve({ id: 'po-1' }) } as any
++    );
++
++    expect(response.status).toBe(200);
++    expect(mocks.stockMovementCreate).not.toHaveBeenCalled();
++  });
++
++  it('aborts the inventory update when the stock movement write fails', async () => {
++    mocks.purchaseOrderFindUnique.mockResolvedValue({
++      id: 'po-1',
++      status: 'SENT',
++      lines: [],
++    });
++    mocks.stockMovementFindFirst.mockResolvedValue(null);
++    mocks.stockMovementCreate.mockRejectedValueOnce(new Error('movement write failed'));
++    mocks.prismaTransaction.mockImplementation(async (cb: any) => cb({
++      inventoryItem: {
++        upsert: mocks.inventoryUpsert,
++      },
++      stockMovement: {
++        findFirst: mocks.stockMovementFindFirst,
++        create: mocks.stockMovementCreate,
++        updateMany: vi.fn(),
++      },
++    }));
++
++    const response = await POST(
++      new NextRequest('http://localhost/api/purchase-orders/po-1/receive', {
++        method: 'POST',
++        body: JSON.stringify({
++          receivedQuantities: [{ materialId: 'mat-1', quantity: 5 }],
++        }),
++        headers: { 'Content-Type': 'application/json' },
++      }),
++      { params: Promise.resolve({ id: 'po-1' }) } as any
++    );
++
++    expect(response.status).toBe(500);
++    expect(mocks.inventoryUpsert).not.toHaveBeenCalled();
++  });
++});
+diff --git a/src/__tests__/jobs-consume-material.test.ts b/src/__tests__/jobs-consume-material.test.ts
+new file mode 100644
+index 0000000..52232d7
+--- /dev/null
++++ b/src/__tests__/jobs-consume-material.test.ts
+@@ -0,0 +1,418 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { NextRequest } from 'next/server';
++import { Prisma } from '@prisma/client';
++
++const mocks = vi.hoisted(() => ({
++  requireRole: vi.fn(),
++  createErrorResponse: vi.fn(),
++  logApiError: vi.fn(),
++  logger: {
++    info: vi.fn(),
++    error: vi.fn(),
++    warn: vi.fn(),
++  },
++  txProductionJobFindUnique: vi.fn(),
++  txProductionJobUpdate: vi.fn(),
++  txMaterialFindUnique: vi.fn(),
++  txFormatFindUnique: vi.fn(),
++  txInventoryUpsert: vi.fn(),
++  txInventoryUpdate: vi.fn(),
++  txInventoryUpdateMany: vi.fn(),
++  txMaterialUpdateMany: vi.fn(),
++  txJobUsageCreate: vi.fn(),
++  txJobUsageAggregate: vi.fn(),
++  txJobUsageFindFirst: vi.fn(),
++  prismaTransaction: vi.fn(),
++}));
++
++vi.mock('@/lib/auth-helpers', () => ({
++  requireRole: mocks.requireRole.mockResolvedValue({
++    user: { id: 'user-1', role: 'ADMIN', email: 'admin@test.local' },
++    error: null,
++  }),
++}));
++
++vi.mock('@/lib/logger', () => ({
++  createErrorResponse: (message: string, status: number) =>
++    new Response(JSON.stringify({ error: message }), {
++      status,
++      headers: { 'content-type': 'application/json' },
++    }),
++  logApiError: mocks.logApiError,
++  logger: mocks.logger,
++}));
++
++vi.mock('@/lib/prisma', () => ({
++  prisma: {
++    $transaction: mocks.prismaTransaction,
++    productionJob: { findUnique: mocks.txProductionJobFindUnique },
++    material: {
++      findUnique: mocks.txMaterialFindUnique,
++      updateMany: mocks.txMaterialUpdateMany,
++    },
++    format: { findUnique: mocks.txFormatFindUnique },
++    inventoryItem: {
++      upsert: mocks.txInventoryUpsert,
++      updateMany: mocks.txInventoryUpdateMany,
++      update: mocks.txInventoryUpdate,
++    },
++    jobMaterialUsage: {
++      create: mocks.txJobUsageCreate,
++      aggregate: mocks.txJobUsageAggregate,
++      findFirst: mocks.txJobUsageFindFirst,
++    },
++  },
++}));
++
++vi.mock('@/modules/materials/inventory', () => ({
++  calculateMaterialConsumption: vi.fn((input: Record<string, unknown>) => {
++    const quantity = Number(input.quantity ?? 0);
++    const consumed = quantity > 0 ? quantity : 2;
++    return {
++      consumed,
++      unit: 'unit',
++      area_m2: null,
++      length_m: null,
++    };
++  }),
++  normalizeMaterialUnit: vi.fn((value?: string | null) => value ?? 'unit'),
++  toAreaM2: vi.fn(),
++}));
++
++import { POST } from '@/app/api/jobs/[jobId]/consume-material/route';
++import { prisma } from '@/lib/prisma';
++
++function makeRequest(body: Record<string, unknown>) {
++  return new NextRequest('http://localhost/api/jobs/job-1/consume-material', {
++    method: 'POST',
++    body: JSON.stringify(body),
++    headers: { 'Content-Type': 'application/json' },
++  });
++}
++
++describe('POST /api/jobs/[jobId]/consume-material', () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++    mocks.txProductionJobFindUnique.mockReset();
++    mocks.txProductionJobUpdate.mockReset();
++    mocks.txMaterialFindUnique.mockReset();
++    mocks.txFormatFindUnique.mockReset();
++    mocks.txInventoryUpsert.mockReset();
++    mocks.txInventoryUpdate.mockReset();
++    mocks.txInventoryUpdateMany.mockReset();
++    mocks.txMaterialUpdateMany.mockReset();
++    mocks.txJobUsageCreate.mockReset();
++    mocks.txJobUsageAggregate.mockReset();
++    mocks.txJobUsageFindFirst.mockReset();
++    mocks.prismaTransaction.mockReset();
++  });
++
++  it('updates ProductionJob.actualCost from the persisted JobMaterialUsage total after a successful consumption', async () => {
++    const tx = {
++      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
++      productionJob: {
++        findUnique: mocks.txProductionJobFindUnique,
++        update: mocks.txProductionJobUpdate,
++      },
++      material: {
++        findUnique: mocks.txMaterialFindUnique,
++        updateMany: mocks.txMaterialUpdateMany,
++      },
++      format: { findUnique: mocks.txFormatFindUnique },
++      inventoryItem: {
++        upsert: mocks.txInventoryUpsert,
++        updateMany: mocks.txInventoryUpdateMany,
++        update: mocks.txInventoryUpdate,
++      },
++      jobMaterialUsage: {
++        create: mocks.txJobUsageCreate,
++        aggregate: mocks.txJobUsageAggregate,
++        findFirst: mocks.txJobUsageFindFirst,
++      },
++    } as any;
++
++    mocks.txProductionJobFindUnique.mockResolvedValue({ id: 'job-1' });
++    mocks.txMaterialFindUnique.mockResolvedValue({
++      id: 'mat-1',
++      name: 'Paper',
++      materialType: 'CONSUMABIL',
++      unit: 'unit',
++      purchasePrice: 10,
++      width_mm: null,
++      height_mm: null,
++      formatId: null,
++      format: null,
++      consumptionRate: null,
++    });
++    mocks.txInventoryUpsert.mockResolvedValue({
++      materialId: 'mat-1',
++      quantity: 10,
++      costPerUnit: new Prisma.Decimal('5'),
++    });
++    mocks.txInventoryUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txMaterialUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txInventoryUpdate.mockResolvedValue({
++      materialId: 'mat-1',
++      quantity: 8,
++    });
++    mocks.txJobUsageFindFirst.mockResolvedValue(null);
++    mocks.txJobUsageCreate.mockResolvedValue({
++      id: 'usage-1',
++      cost: new Prisma.Decimal('10'),
++    });
++    mocks.txJobUsageAggregate.mockResolvedValue({
++      _sum: { cost: new Prisma.Decimal('10') },
++    });
++    mocks.txProductionJobUpdate.mockResolvedValue({ id: 'job-1', actualCost: new Prisma.Decimal('10') });
++
++    vi.mocked(prisma.$transaction).mockImplementation(async (cb: any) => cb(tx));
++
++    const response = await POST(makeRequest({ materialId: 'mat-1', width_mm: 100, quantity: 2, unit: 'unit' }), { params: Promise.resolve({ jobId: 'job-1' }) } as any);
++    const json = await response.json();
++
++    expect(json.ok).toBe(true);
++    expect(mocks.txProductionJobUpdate).toHaveBeenCalledTimes(1);
++    expect(mocks.txProductionJobUpdate.mock.calls[0][0].data.actualCost.toString()).toBe('10');
++  });
++
++  it('recalculates the total actualCost from persisted JobMaterialUsage entries instead of incrementing the previous value', async () => {
++    const tx = {
++      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
++      productionJob: {
++        findUnique: mocks.txProductionJobFindUnique,
++        update: mocks.txProductionJobUpdate,
++      },
++      material: {
++        findUnique: mocks.txMaterialFindUnique,
++        updateMany: mocks.txMaterialUpdateMany,
++      },
++      format: { findUnique: mocks.txFormatFindUnique },
++      inventoryItem: {
++        upsert: mocks.txInventoryUpsert,
++        updateMany: mocks.txInventoryUpdateMany,
++        update: mocks.txInventoryUpdate,
++      },
++      jobMaterialUsage: {
++        create: mocks.txJobUsageCreate,
++        aggregate: mocks.txJobUsageAggregate,
++        findFirst: mocks.txJobUsageFindFirst,
++      },
++    } as any;
++
++    mocks.txProductionJobFindUnique.mockResolvedValue({ id: 'job-1' });
++    mocks.txMaterialFindUnique.mockResolvedValue({
++      id: 'mat-1',
++      name: 'Paper',
++      materialType: 'CONSUMABIL',
++      unit: 'unit',
++      purchasePrice: 10,
++      width_mm: null,
++      height_mm: null,
++      formatId: null,
++      format: null,
++      consumptionRate: null,
++    });
++    mocks.txInventoryUpsert.mockResolvedValue({
++      materialId: 'mat-1',
++      quantity: 20,
++      costPerUnit: new Prisma.Decimal('5'),
++    });
++    mocks.txInventoryUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txMaterialUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txInventoryUpdate.mockResolvedValue({
++      materialId: 'mat-1',
++      quantity: 15,
++    });
++    mocks.txJobUsageFindFirst.mockResolvedValue(null);
++    mocks.txJobUsageCreate.mockResolvedValue({
++      id: 'usage-2',
++      cost: new Prisma.Decimal('5'),
++    });
++    mocks.txJobUsageAggregate.mockResolvedValue({
++      _sum: { cost: new Prisma.Decimal('15') },
++    });
++    mocks.txProductionJobUpdate.mockResolvedValue({ id: 'job-1', actualCost: new Prisma.Decimal('15') });
++
++    vi.mocked(prisma.$transaction).mockImplementation(async (cb: any) => cb(tx));
++
++    const response = await POST(makeRequest({ materialId: 'mat-1', width_mm: 100, quantity: 1, unit: 'unit' }), { params: Promise.resolve({ jobId: 'job-1' }) } as any);
++    const json = await response.json();
++
++    expect(json.ok).toBe(true);
++    expect(mocks.txProductionJobUpdate.mock.calls[0][0].data.actualCost.toString()).toBe('15');
++  });
++
++  it('does not change stock, usage records, or actualCost when stock is insufficient', async () => {
++    const tx = {
++      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
++      productionJob: {
++        findUnique: mocks.txProductionJobFindUnique,
++        update: mocks.txProductionJobUpdate,
++      },
++      material: {
++        findUnique: mocks.txMaterialFindUnique,
++        updateMany: mocks.txMaterialUpdateMany,
++      },
++      format: { findUnique: mocks.txFormatFindUnique },
++      inventoryItem: {
++        upsert: mocks.txInventoryUpsert,
++        updateMany: mocks.txInventoryUpdateMany,
++        update: mocks.txInventoryUpdate,
++      },
++      jobMaterialUsage: {
++        create: mocks.txJobUsageCreate,
++        aggregate: mocks.txJobUsageAggregate,
++        findFirst: mocks.txJobUsageFindFirst,
++      },
++    } as any;
++
++    mocks.txProductionJobFindUnique.mockResolvedValue({ id: 'job-1' });
++    mocks.txMaterialFindUnique.mockResolvedValue({
++      id: 'mat-1',
++      name: 'Paper',
++      materialType: 'CONSUMABIL',
++      unit: 'unit',
++      purchasePrice: 10,
++      width_mm: null,
++      height_mm: null,
++      formatId: null,
++      format: null,
++      consumptionRate: null,
++    });
++    mocks.txInventoryUpsert.mockResolvedValue({
++      materialId: 'mat-1',
++      quantity: 1,
++      costPerUnit: new Prisma.Decimal('5'),
++    });
++    mocks.txInventoryUpdateMany.mockResolvedValue({ count: 0 });
++    mocks.txMaterialUpdateMany.mockResolvedValue({ count: 0 });
++    mocks.txJobUsageFindFirst.mockResolvedValue(null);
++
++    vi.mocked(prisma.$transaction).mockImplementation(async (cb: any) => cb(tx));
++
++    const response = await POST(makeRequest({ materialId: 'mat-1', width_mm: 100, quantity: 2, unit: 'unit' }), { params: Promise.resolve({ jobId: 'job-1' }) } as any);
++    const json = await response.json();
++
++    expect(response.status).toBe(409);
++    expect(json).toEqual({
++      ok: false,
++      errors: [{ field: 'inventory', message: 'Insufficient stock' }],
++    });
++    expect(mocks.txJobUsageCreate).not.toHaveBeenCalled();
++    expect(mocks.txInventoryUpdate).not.toHaveBeenCalled();
++    expect(mocks.txProductionJobUpdate).not.toHaveBeenCalled();
++  });
++
++  it('blocks duplicate material consumption for the same job', async () => {
++    const tx = {
++      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
++      productionJob: {
++        findUnique: mocks.txProductionJobFindUnique,
++        update: mocks.txProductionJobUpdate,
++      },
++      material: { findUnique: mocks.txMaterialFindUnique, updateMany: mocks.txMaterialUpdateMany },
++      format: { findUnique: mocks.txFormatFindUnique },
++      inventoryItem: {
++        upsert: mocks.txInventoryUpsert,
++        updateMany: mocks.txInventoryUpdateMany,
++        update: mocks.txInventoryUpdate,
++      },
++      jobMaterialUsage: {
++        create: mocks.txJobUsageCreate,
++        aggregate: mocks.txJobUsageAggregate,
++        findFirst: mocks.txJobUsageFindFirst,
++      },
++    } as any;
++
++    mocks.txProductionJobFindUnique.mockResolvedValue({ id: 'job-1' });
++    mocks.txMaterialFindUnique.mockResolvedValue({
++      id: 'mat-1',
++      name: 'Paper',
++      materialType: 'CONSUMABIL',
++      unit: 'unit',
++      purchasePrice: 10,
++      width_mm: null,
++      height_mm: null,
++      formatId: null,
++      format: null,
++      consumptionRate: null,
++      stock: 10,
++    });
++    mocks.txInventoryUpsert.mockResolvedValue({ materialId: 'mat-1', quantity: 10, costPerUnit: new Prisma.Decimal('5') });
++    mocks.txInventoryUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txMaterialUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txJobUsageFindFirst.mockResolvedValue({ id: 'existing-usage' });
++
++    vi.mocked(prisma.$transaction).mockImplementation(async (cb: any) => cb(tx));
++
++    const response = await POST(makeRequest({ materialId: 'mat-1', width_mm: 100, quantity: 2, unit: 'unit' }), { params: Promise.resolve({ jobId: 'job-1' }) } as any);
++    const json = await response.json();
++
++    expect(response.status).toBe(409);
++    expect(json).toEqual({
++      ok: false,
++      errors: [{ field: 'material', message: 'Material already consumed for this job' }],
++    });
++    expect(mocks.txJobUsageCreate).not.toHaveBeenCalled();
++  });
++
++  it('returns 409 when a concurrent duplicate insert hits the unique job/material constraint', async () => {
++    const tx = {
++      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
++      productionJob: {
++        findUnique: mocks.txProductionJobFindUnique,
++        update: mocks.txProductionJobUpdate,
++      },
++      material: {
++        findUnique: mocks.txMaterialFindUnique,
++        updateMany: mocks.txMaterialUpdateMany,
++      },
++      format: { findUnique: mocks.txFormatFindUnique },
++      inventoryItem: {
++        upsert: mocks.txInventoryUpsert,
++        updateMany: mocks.txInventoryUpdateMany,
++        update: mocks.txInventoryUpdate,
++      },
++      jobMaterialUsage: {
++        create: mocks.txJobUsageCreate,
++        aggregate: mocks.txJobUsageAggregate,
++        findFirst: mocks.txJobUsageFindFirst,
++      },
++    } as any;
++
++    mocks.txProductionJobFindUnique.mockResolvedValue({ id: 'job-1' });
++    mocks.txMaterialFindUnique.mockResolvedValue({
++      id: 'mat-1',
++      name: 'Paper',
++      materialType: 'CONSUMABIL',
++      unit: 'unit',
++      purchasePrice: 10,
++      width_mm: null,
++      height_mm: null,
++      formatId: null,
++      format: null,
++      consumptionRate: null,
++      stock: 10,
++    });
++    mocks.txInventoryUpsert.mockResolvedValue({ materialId: 'mat-1', quantity: 10, costPerUnit: new Prisma.Decimal('5') });
++    mocks.txInventoryUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txMaterialUpdateMany.mockResolvedValue({ count: 1 });
++    mocks.txJobUsageFindFirst.mockResolvedValue(null);
++    mocks.txJobUsageCreate.mockRejectedValue(new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
++      code: 'P2002',
++      clientVersion: 'test',
++      meta: { target: ['jobId', 'materialId'] },
++    }));
++
++    vi.mocked(prisma.$transaction).mockImplementation(async (cb: any) => cb(tx));
++
++    const response = await POST(makeRequest({ materialId: 'mat-1', width_mm: 100, quantity: 2, unit: 'unit' }), { params: Promise.resolve({ jobId: 'job-1' }) } as any);
++    const json = await response.json();
++
++    expect(response.status).toBe(409);
++    expect(json).toEqual({
++      ok: false,
++      errors: [{ field: 'material', message: 'Material already consumed for this job' }],
++    });
++  });
++});
+diff --git a/docs/ROADMAP_MIS.md b/docs/ROADMAP_MIS.md
+new file mode 100644
+index 0000000..dc2a3b2
+--- /dev/null
++++ b/docs/ROADMAP_MIS.md
+@@ -0,0 +1,330 @@
++# Roadmap MIS â€“ Etape È™i stare realÄƒ a proiectului
++
++## Etapa activÄƒ
++- Etapa activÄƒ: 3. Fluxul complet al comenzilor (MIS-003)
++- UrmÄƒtorul task: consolidarea fluxului de la creare comandÄƒ pÃ¢nÄƒ la livrare, cu tranziÈ›ii de status validate Ã®n runtime, fÄƒrÄƒ sÄƒ se inventeze reguli de business neconfirmate.
++
++## MIS-003 â€“ Audit È™i consolidare a fluxului complet al comenzilor
++- Scop: verifica fluxul unei comenzi de la creare pÃ¢nÄƒ la finalizarea producÈ›iei È™i livrare, pÄƒstrÃ¢nd doar implementarea existentÄƒ È™i remediind defectele demonstrabile.
++- Fluxul existent, identificat Ã®n cod:
++  - creare comandÄƒ: `src/app/api/admin/orders/route.ts` (`POST`) creeazÄƒ `Order` cu `status: PENDING` È™i `orderItems`;
++  - validare status: `src/app/api/admin/orders/[id]/route.ts` (`PATCH`) È™i `src/app/api/orders/[id]/update-status/route.ts` actualizeazÄƒ `Order.status` È™i `paymentStatus`;
++  - producÈ›ie: `src/app/api/admin/production/route.ts` (`POST`) creeazÄƒ `ProductionJob` legate de `orderId` È™i alocÄƒ maÈ™ina sau metoda de print;
++  - cost/materiale: `src/app/api/jobs/[jobId]/consume-material/route.ts` È™i `src/app/api/admin/production/[id]/route.ts` gestioneazÄƒ consumul material, stocul È™i `actualCost`;
++  - finalizare: `src/app/api/admin/orders/[id]/route.ts` elibereazÄƒ maÈ™inile È™i marcheazÄƒ job-urile active ca `COMPLETED`/`CANCELED` la status terminal al comenzii.
++- Sursa de adevÄƒr a fluxului:
++  - Order: `Order.status` È™i `Order.paymentStatus` sunt sursa de adevÄƒr pentru starea comenzii;
++  - ProductionJob: `ProductionJob.status` È™i `ProductionJob.actualCost` sunt sursa de adevÄƒr pentru execuÈ›ia lucrÄƒrii;
++  - MaterialUsage/JobMaterialUsage: sunt registrul persistent pentru consumul de materiale È™i costuri aferente;
++  - InventoryItem.quantity È™i Material.stock: sursa de adevÄƒr pentru stocul disponibil, controlat atomic.
++- Defect demonstrat È™i corectat:
++  - ruta de status pentru comenzi accepta orice valoare din enum fÄƒrÄƒ o validare de tranziÈ›ie, permiÈ›Ã¢nd salturi precum `PENDING â†’ DELIVERED`.
++  - fixul: noua funcÈ›ie `src/lib/order-status-transitions.ts` cu `canTransitionOrderStatus()` + guard Ã®n ambele rute de update status.
++  - dovezi: testul `src/__tests__/order-status-transition.test.ts` reproduce defectul È™i eÈ™ueazÄƒ Ã®naintea fixului; apoi trece.
++- Stare actualÄƒ: DONE pentru defectul demonstrat de tranziÈ›ie de status; nu este o validare end-to-end cu DB live, ci cu testele de regresie relevante È™i fluxul codului existent.
++
++## MIS-002 â€“ integritatea consumului de materiale È™i a costului real
++- Scop: identifica o singurÄƒ sursÄƒ de adevÄƒr pentru cantitatea consumatÄƒ È™i costul aferent unei lucrÄƒri de producÈ›ie, fÄƒrÄƒ duplicÄƒri È™i fÄƒrÄƒ stoc negativ.
++- Dovezi din cod:
++  - `src/app/api/jobs/[jobId]/consume-material/route.ts` este punctul de intrare pentru consumul direct de material; Ã®n cadrul tranzacÈ›iei se blocheazÄƒ job-ul cu `SELECT ... FOR UPDATE`, se verificÄƒ `existingUsage`, se valideazÄƒ stocul cu `updateMany({ where: { materialId, quantity: { gte: consumed } }, data: { quantity: { decrement: consumed } }})` È™i se È›ine cont de `jobMaterialUsage.aggregate` pentru a recalcula `actualCost` din totalul persistat.
++  - `src/app/api/admin/production/[id]/route.ts` confirmÄƒ acelaÈ™i model la finalizarea lucrÄƒrii: `hasAlreadyBeenCompleted` re-verificÄƒ statusul dupÄƒ blocare È™i blocheazÄƒ consumuri duplicate Ã®nainte de a crea `materialUsage`/`JobMaterialUsage` noi.
++  - `prisma/schema.prisma` defineÈ™te sursele persistente: `ProductionJob.actualCost`, `MaterialUsage` È™i `JobMaterialUsage` cu `@@unique([jobId, materialId])`, `InventoryItem.materialId @unique`, `InventoryItem.quantity` È™i `Material.stock`.
++- Sursa de adevÄƒr aleasÄƒ:
++  - Cantitatea consumatÄƒ: rÄƒmÃ¢ne Ã®n `job_material_usages.quantityUsed` È™i `material_usages.totalUsed` pentru registrele persistente; nu se calculeazÄƒ din stocul iniÈ›ial sau din valoarea Ã®n memorie.
++  - Costul: `ProductionJob.actualCost` este recalculat din totalul persistat `job_material_usages.cost` È™i nu se incrementeazÄƒ pe baza unei valori Ã®nvechite din job.
++  - Stocul: este dedus atomic din `InventoryItem.quantity` È™i `Material.stock` doar cÃ¢nd condiÈ›ia de disponibilitate este validÄƒ (`gte`), prevenind stocul negativ È™i duplicatele.
++- Stare actualÄƒ: DONE Ã®n limitele codului È™i testelor existente, dar fÄƒrÄƒ validare PostgreSQL live.
++
++## MIS-005 â€“ Audit final al integritÄƒÈ›ii statusurilor comenzilor
++- Scop: demonstra cÄƒ toate cÄƒile reale de modificare a `Order.status` respectÄƒ validarea centralizatÄƒ, tranzacÈ›iile È™i regulile de business existente, fÄƒrÄƒ a inventa reguli noi.
++- Reguli de business existente È™i nealterate:
++  - `PENDING -> IN_PREPRODUCTION | IN_DESIGN | CANCELLED`
++  - `IN_PREPRODUCTION -> IN_DESIGN | IN_PRODUCTION | CANCELLED`
++  - `IN_DESIGN -> IN_PRODUCTION | CANCELLED`
++  - `IN_PRODUCTION -> IN_PRINTING | QUALITY_CHECK | READY_FOR_DELIVERY | CANCELLED`
++  - `IN_PRINTING -> QUALITY_CHECK | READY_FOR_DELIVERY | CANCELLED`
++  - `QUALITY_CHECK -> READY_FOR_DELIVERY | CANCELLED`
++  - `READY_FOR_DELIVERY -> DELIVERED | CANCELLED`
++  - `DELIVERED -> CANCELLED` este menÈ›inut doar ca excepÈ›ie explicitÄƒ, conform regulilor existente; nu s-a introdus automatizarea dupÄƒ finalizarea producÈ›iei.
++- Inventar al cÄƒilor de scriere identificate pentru `Order.status`:
++  1. `src/app/api/admin/orders/route.ts` (`POST createOrder`) â€” creeazÄƒ comanda cu `status: PENDING` È™i `paymentStatus: PENDING`; iniÈ›ializare, nu mutare de status.
++  2. `src/app/api/orders/create/route.ts` (`POST`) â€” creeazÄƒ comanda cu status iniÈ›ial `PENDING`; iniÈ›ializare, nu mutare de status.
++  3. `src/app/api/admin/orders/[id]/route.ts` (`PATCH`) â€” actualizeazÄƒ `status`/`paymentStatus` pentru admin, acum valideazÄƒ prin `canTransitionOrderStatus()` È™i `applyOrderStatusTransition()`.
++  4. `src/app/api/admin/orders/[id]/status/route.ts` (`PATCH`) â€” endpoint administrativ dedicat, validare centralizatÄƒ + lock de rÃ¢nd.
++  5. `src/app/api/orders/[id]/update-status/route.ts` (`POST`) â€” actualizeazÄƒ statusul din fluxul public/operational, validare centralizatÄƒ + lock de rÃ¢nd.
++  6. `src/app/api/orders/[id]/cancel/route.ts` (`POST`) â€” anulare proprie, validare centralizatÄƒ + lock.
++  7. `src/app/api/payment/paynet/webhook/route.ts` (`POST`) â€” actualizeazÄƒ `paymentStatus` È™i `status` ca urmare a webhook-ului Paynet, validare centralizatÄƒ Ã®nainte de commit.
++  8. `src/jobs/reconcilePayments.ts` (`reconcilePayments`) â€” job de reconciliere cu Paynet, aplicÄƒ acelaÈ™i helper.
++  9. `src/jobs/webhookRetry.ts` (`processWebhookRetries`) â€” retry idempotent de webhook, aplicÄƒ acelaÈ™i helper.
++  10. `src/domains/orders/repositories/OrdersRepository.ts` (`OrdersRepository.update`) â€” actualizare repository, validaÈ›ie centralizatÄƒ pentru `status`/`paymentStatus`.
++- Toate cÄƒile enumerate mai sus au fost verificare Ã®n cod pentru:
++  - validarea tranziÈ›iei prin helper-ul central (`canTransitionOrderStatus()` + `applyOrderStatusTransition()`);
++  - citirea stÄƒrii curente din DB Ã®nainte de validare (`SELECT ... FOR UPDATE` Ã®n aceeaÈ™i tranzacÈ›ie);
++  - lock-ul È™i actualizarea Ã®n aceeaÈ™i tranzacÈ›ie;
++  - risc de bypass concurent: redus la zero pentru cÄƒ toate mutate-urile explicite de status trec prin helper-ul comun / `SELECT ... FOR UPDATE`.
++- Dovada locking-ului PostgreSQL È™i a concurenÈ›ei:
++  - `src/lib/order-status-transitions.ts` foloseÈ™te `SELECT id, status, payment_status ... FROM orders WHERE id = ... FOR UPDATE` Ã®nainte de orice decizie de tranziÈ›ie; aceasta este blocarea pe rÃ¢ndul din PostgreSQL.
++  - validarea face parte din aceeaÈ™i tranzacÈ›ie (`tx.$queryRaw` + `tx.order.update`) È™i nu se bazeazÄƒ pe un read stale din memorie.
++  - Testele din `src/__tests__/order-status-transition.test.ts` valideazÄƒ rezultatul de business È™i blocarea directÄƒ a tranziÈ›iilor invalide; ele nu Ã®nlocuiesc un test live Postgres, dar sunt compatibile cu strategia actualÄƒ de testare a proiectului, care foloseÈ™te guard-uri pentru `TEST_DATABASE_URL` È™i mock-uri unitare pentru logica de business.
++- Verificare separatÄƒ pentru plÄƒÈ›i, webhook-uri È™i anulare:
++  - Paynet webhook: `src/app/api/payment/paynet/webhook/route.ts` useazÄƒ idempotency key + `webhook_events` deduplicare È™i apoi validateazÄƒ tranziÈ›iile prin helper central. Nu s-a introdus automatizare dupÄƒ finalizare producÈ›iei.
++  - Retry: `src/jobs/webhookRetry.ts` È™i `src/jobs/reconcilePayments.ts` reaplicÄƒ exact aceeaÈ™i logicÄƒ de tranziÈ›ie È™i nu permit modificÄƒri de status fÄƒrÄƒ validare.
++  - Cancel: `src/app/api/orders/[id]/cancel/route.ts` foloseÈ™te acelaÈ™i helper È™i È›ine cont de `DELIVERED` È™i de starea curentÄƒ din DB.
++- Stare realÄƒ MIS-005:
++  - VERIFIED pentru toate cÄƒile de scriere identificate prin grep È™i audit de cod;
++  - nu existÄƒ o cale cunoscutÄƒ de status mutation care sÄƒ ocoleascÄƒ helper-ul central;
++  - rÄƒmÃ¢ne limitarea naturalÄƒ a proiectului: testele de concurenÈ›Äƒ sunt unitare/mockate, nu un test live PostgreSQL de douÄƒ conexiuni simultane; semantica `FOR UPDATE` este demonstratÄƒ Ã®n cod, nu Ã®n DB live.
++- Rezultate reale ale verificÄƒrilor:
++  - `git status --short --untracked-files=all`: worktree pÄƒstrat, fÄƒrÄƒ commit/push/restore destructiv.
++  - `npx vitest run ... --run`: 6 fiÈ™iere, 46 teste, exit code 0.
++  - `npm run typecheck -- --pretty false`: exit code 1, cu 1660 de erori TypeScript preexistente, majoritar Ã®n modulele backup/security/monitoring È™i mismatch-uri Next.js `params`.
++  - `npm run lint`: exit code 1, cu probleme reale de lint din modulele backup/security È™i hook-uri React necorecte.
++- Stare generalÄƒ: MIS-005 este raportat ca fiind verificat la nivelul fluxurilor de status È™i al protecÈ›iei concurenÈ›ei, dar nu ca o stabilizare globalÄƒ a proiectului; problema globalÄƒ de TypeScript/lint rÄƒmÃ¢ne independentÄƒ È™i a fost raportatÄƒ separat, fÄƒrÄƒ mascare.
++
++## 1) Stabilizarea tehnicÄƒ
++- Scop: stabiliza baza tehnicÄƒ a aplicaÈ›iei, pÄƒstrarea worktree-ului local È™i eliminarea defectelor reale care blocheazÄƒ verificÄƒrile automate.
++- Criterii de acceptare:
++  - worktree-ul local este pÄƒstrat intact È™i nu se pierd modificÄƒrile preexistente;
++  - `MachineForm.tsx` este inspectat È™i nu conÈ›ine fragmente de script/injectare;
++  - `npm run typecheck` este rulatÄƒ È™i rezultatul este raportat fÄƒrÄƒ mascÄƒri;
++  - erorile reale confirmate sunt tratate fÄƒrÄƒ `any` sau suprimÄƒri generale;
++  - testele relevante pentru fixurile de producÈ›ie È™i DB guard rÄƒmÃ¢n verzi.
++- DependenÈ›e:
++  - codul existent, starea git localÄƒ È™i verificÄƒrile automate;
++  - contractele Next.js pentru `params` (promise-based in App Router);
++  - logger/monitoring È™i tipurile din modulele de securitate È™i monitorizare;
++  - nu se pornesc migraÈ›ii pe DB de dezvoltare/producÈ›ie.
++- Stare actualÄƒ: IN_PROGRESS
++- Stare demonstratÄƒ prin verificÄƒri:
++  - `git status --short --untracked-files=all` a fost salvat È™i worktree-ul a fost pÄƒstrat;
++  - `MachineForm.tsx` a fost verificat È™i textul injectat a fost eliminat fÄƒrÄƒ rescrierea componentului;
++  - `npx vitest run ...` pentru suitele relevante a ieÈ™it cu 5/5 fiÈ™iere verificate È™i 41/41 teste trecute;
++  - `npm run typecheck` Ã®ncÄƒ eÈ™ueazÄƒ la nivel global, deci etapele tehnice de stabilizare nu sunt finalizate.
++
++## 2) Integritatea stocului È™i producÈ›iei
++- Scop: asigurarea cÄƒ consumurile de materiale È™i finalizarea producÈ›iei nu duplicÄƒ costurile, nu depÄƒÈ™esc stocul È™i nu permit execuÈ›ii concurente necontrolate.
++- Criterii de acceptare:
++  - blocare de rÃ¢nd la nivel de tranzacÈ›ie pentru joburi/producÈ›ie;
++  - unique constraint pentru consumurile duplicate;
++  - actualCost recalculat din valori persistente;
++  - guard pentru finalizare repetatÄƒ a producÈ›iei.
++- DependenÈ›e:
++  - modelul Prisma È™i migraÈ›iile relevante;
++  - endpoint-ele de consum material È™i finalizare producÈ›ie;
++  - testele de regresie pentru concurenÈ›Äƒ È™i stock.
++- Stare actualÄƒ: DONE pentru fixurile existente È™i verificate, dar nu echivaleazÄƒ cu o stabilizare proiect-wide: blocajele globale TypeScript È™i lint nu au fost eliminate.
++- ObservaÈ›ie: sourca de adevÄƒr este stabilitÄƒ prin date persistente È™i tranzacÈ›ii, nu prin calcule ad-hoc sau stÄƒri de memorie.
++
++## 3) Fluxul comenzilor
++- Scop: gestionarea completÄƒ a comenzilor de la plasare pÃ¢nÄƒ la livrare, cu stÄƒri clare È™i reglementÄƒri de business.
++- Criterii de acceptare:
++  - flux de status validat Ã®n aplicaÈ›ie È™i API;
++  - integrare cu livrare/platÄƒ È™i note administrative;
++  - controlul permisiunilor È™i al validÄƒrii datelor.
++- DependenÈ›e:
++  - integrarea stocului È™i producÈ›iei;
++  - autentificarea È™i permisiunile;
++  - UI È™i API pentru admin/manager.
++- Stare actualÄƒ: PLANNED
++
++## 4) Gestiunea materialelor
++- Scop: gestionarea unui material consistent din intrare, consum, revenire È™i raportare de cost.
++- Criterii de acceptare:
++  - CRUD operaÈ›ional pentru materiale;
++  - validare de preÈ›, unitate È™i categorie;
++  - sincronizare cu costuri de producÈ›ie È™i stoc.
++- DependenÈ›e:
++  - model de stoc;
++  - procese de producÈ›ie È™i achiziÈ›ie;
++  - rapoarte MIS.
++- Stare actualÄƒ: PLANNED
++
++## 5) Planificarea producÈ›iei
++- Scop: planificarea Ã®ncÄƒrcÄƒrii atelierului, capacitÄƒÈ›ii È™i prioritÄƒÈ›ilor de execuÈ›ie.
++- Criterii de acceptare:
++  - planuri de producÈ›ie coherente;
++  - alocare de joburi È™i capacitate;
++  - identificare de blocaje È™i Ã®ntÃ¢rzieri.
++- DependenÈ›e:
++  - stoc È™i costuri;
++  - fluxul comenzilor;
++  - dashboard MIS/rapoarte.
++- Stare actualÄƒ: PLANNED
++
++## 6) Dashboard MIS È™i rapoarte
++- Scop: expunerea metricilor manageriale È™i de operare, cu filtrare È™i sumarizare utilÄƒ.
++- Criterii de acceptare:
++  - KPI relevanÈ›i pentru vÃ¢nzÄƒri, producÈ›ie, materiale È™i performanÈ›Äƒ;
++  - rapoarte exportabile È™i date actualizate;
++  - acces controlat pe roluri.
++- DependenÈ›e:
++  - ingestia datelor din stoc/producÈ›ie/comenzi;
++  - planificare È™i securitate.
++- Stare actualÄƒ: PLANNED
++
++## 7) Securitate È™i lansare stabilÄƒ
++- Scop: protecÈ›ia aplicaÈ›iei, monitorizarea È™i pregÄƒtirea pentru cutover stabil.
++- Criterii de acceptare:
++  - verificÄƒri de securitate È™i audit log;
++  - rate limiting, alerting È™i monitorizare;
++  - evaluare de rollout È™i rollback.
++- DependenÈ›e:
++  - stabilizarea tehnicÄƒ È™i rÄƒmÄƒÈ™iÈ›ele de tip TypeScript;
++  - integrarea completÄƒ a fluxurilor operaÈ›ionale.
++- Stare actualÄƒ: PLANNED
++
++## Stare generalÄƒ
++- DONE (demonstrat):
++  - worktree local pÄƒstrat;
++  - `MachineForm.tsx` curÄƒÈ›at de text injectat;
++  - corecÈ›ia de concurenÈ›Äƒ È™i stoc pentru material consumption este validatÄƒ de teste relevante;
++  - DB guard logic pentru test database este validatÄƒ de testele de regresie;
++  - sursa de adevÄƒr a consumului È™i costului este stabilitÄƒ ca fiind `JobMaterialUsage` + `ProductionJob.actualCost` recalculat din totaluri persistente;
++  - validarea tranziÈ›iilor de status pentru comenzi este implementatÄƒ Ã®n runtime È™i testatÄƒ.
++- ACTIVE: Etapa 3 â€“ Fluxul complet al comenzilor (MIS-003).
++- IN_PROGRESS: Etapa 1 â€“ stabilizarea tehnicÄƒ globalÄƒ (TypeScript/lint) rÄƒmÃ¢ne independentÄƒ de fixul de business validat.
++- PLANNED: Etapele 4â€“7 (dupÄƒ consolidarea acestui workflow).
++
++## VerificÄƒri executate È™i rezultate exacte
++
++### 1. `git status --short --untracked-files=all`
++- ComandÄƒ: `git status --short --untracked-files=all`
++- IeÈ™ire: 0
++- Stare: worktree-ul a fost Ã®nregistrat fÄƒrÄƒ a se face `git add`, `git commit`, `git push`, `git reset`, `git restore` sau `git stash`.
++
++### 2. `npm run typecheck -- --pretty false`
++- ComandÄƒ: `npm run typecheck -- --pretty false`
++- IeÈ™ire: 1
++- Rezultat: 1660 erori TS detectate, 1658 fiÈ™iere unice implicate. Problemele sunt dominate de:
++  - mismatch `params` din Next.js App Router (`Promise` vs `Record<string, string>`);
++  - variabile `error` inexistente Ã®n catch blocks din modulele de monitorizare/backup/security;
++  - tipuri incompatibile Ã®n modulele de account, deploy, db optimization È™i configurator.
++- ObservaÈ›ie: acest blocaj este real È™i nu a fost mascant prin configurÄƒri artificiale.
++
++### 3. `npm run lint`
++- ComandÄƒ: `npm run lint`
++- IeÈ™ire: 1
++- Rezultat: probleme reale de `@typescript-eslint/no-require-imports`, `no-explicit-any`, È™i reguli React hook È™i state-in-effect Ã®n componentele admin.
++
++### 4. `npm run build`
++- ComandÄƒ: `npm run build`
++- IeÈ™ire: 0
++- Rezultat: buildul proiectului este Ã®ncÄƒ capabil sÄƒ termine, dar nu indicÄƒ cÄƒ nivelul TypeScript global este curat.
++
++### 5. Teste relevante pentru fixul de producÈ›ie
++- ComandÄƒ: `npx vitest run src/__tests__/jobs-consume-material.test.ts src/__tests__/api/production-compatibility.test.ts src/__tests__/prisma-test-migrate.test.ts src/__tests__/integration-prisma.test.ts src/__tests__/test-db.guard.test.ts --run`
++- IeÈ™ire: 0
++- Rezultat: 5 fiÈ™iere, 41 teste, toate trecute.
++
++## DiferenÈ›e Ã®ntre starea iniÈ›ialÄƒ È™i finalÄƒ a worktree-ului
++- Starea iniÈ›ialÄƒ a fost documentatÄƒ Ã®n worktree-ul existent Ã®nainte de aceastÄƒ operaÈ›iune: modificÄƒrile locale preexistente erau deja Ã®n repo È™i au fost pÄƒstrate.
++- Starea finalÄƒ include Ã®n continuare aceste fiÈ™iere modificate:
++  - `docker-compose.yml`
++  - `package.json`
++  - `prisma/schema.prisma`
++  - `src/__tests__/api/production-compatibility.test.ts`
++  - `src/app/api/admin/production/[id]/route.ts`
++  - `src/app/api/admin/production/route.ts`
++  - `src/app/api/jobs/[jobId]/consume-material/route.ts`
++  - fiÈ™iere noi Ã®n `src/__tests__`, `src/test`, È™i `scripts/prisma-test-migrate.ts`
++- Nu s-a fÄƒcut suprascriere a acestor fiÈ™iere; s-a pÄƒstrat modificarea localÄƒ existentÄƒ.
++- S-a eliminat doar textul injectat accidental din [src/app/admin/machines/_components/MachineForm.tsx](../src/app/admin/machines/_components/MachineForm.tsx), fÄƒrÄƒ rescrierea componentului.
++
++## Recomandare pentru urmÄƒtorul task din Etapa 2
++- Task urmÄƒtor recomandat: clarificarea sursei unice de adevÄƒr pentru costul real al producÈ›iei È™i validarea consumurilor de material pe un flux complet de producÈ›ie/Ã®nchidere, Ã®nainte de a trece la planificare È™i dashboard-uri MIS.
++
++## MIS-007 â€“ Registrul miÈ™cÄƒrilor de stoc È™i reconcilierea inventarului
++- Scop: verificarea cÄƒ toate modificÄƒrile reale de stoc pot fi explicate de la recepÈ›ie la consum È™i existÄƒ suficiente piste de trasabilitate pentru reconciliere, fÄƒrÄƒ a inventa reguli de business neconfirmate.
++- Surse de adevÄƒr identificate Ã®n cod:
++  - `Material.stock` = stocul de gestionare material, folosit Ã®n toate rutele de consum È™i Ã®n agregarea de low-stock; este modificat de `material.update` / `material.updateMany` Ã®n fluxurile de consum.
++  - `InventoryItem.quantity` = stocul de inventar, folosit pentru sincronizare È™i verificÄƒri de disponibilitate; este modificat Ã®n `purchase-order receive` È™i `inventory sync` È™i Ã®n fluxurile de consum de job.
++  - `MaterialUsage` + `JobMaterialUsage` = registrul persistent pentru consumuri reale È™i costuri aferente; `@@unique([jobId, materialId])` Ã®mpiedicÄƒ dublarea consumului pentru acelaÈ™i job/material.
++  - `PurchaseOrderEvent` = eveniment de trasabilitate pentru confirmarea recepÈ›iei, dar nu reprezintÄƒ un registru complet de miÈ™cÄƒri de stoc.
++- Inventarul operaÈ›iilor de stoc identificate:
++  1. RecepÈ›ia PO: [src/app/api/purchase-orders/[id]/receive/route.ts](../src/app/api/purchase-orders/[id]/receive/route.ts) â€” `inventoryItem.upsert()` cu `quantity: { increment: ... }` È™i `PurchaseOrder.status` devine `RECEIVED`.
++  2. Consumul material direct din admin: [src/app/api/admin/materials/[id]/consume/route.ts](../src/app/api/admin/materials/[id]/consume/route.ts) â€” creeazÄƒ `materialUsage`, valideazÄƒ `material.stock` È™i decrementeazÄƒ `material.stock` Ã®n aceeaÈ™i tranzacÈ›ie.
++  3. Consumul material din job: [src/app/api/jobs/[jobId]/consume-material/route.ts](../src/app/api/jobs/[jobId]/consume-material/route.ts) â€” verificÄƒ `InventoryItem.quantity`, decrementeazÄƒ `InventoryItem.quantity`, decrementeazÄƒ `Material.stock` È™i creeazÄƒ `jobMaterialUsage`.
++  4. Consumabile de maÈ™inÄƒ È™i de metodÄƒ de print: [src/app/api/admin/production/[id]/route.ts](../src/app/api/admin/production/[id]/route.ts) â€” la finalizare job, validaÈ›i `stock: { gte: ... }`, se decrementeazÄƒ `Material.stock` pentru consumabilele legate de maÈ™inÄƒ/metodÄƒ.
++  5. Sincronizare inventar: [src/app/api/inventory/sync/route.ts](../src/app/api/inventory/sync/route.ts) â€” rescrie `InventoryItem.quantity`/`costPerUnit` fÄƒrÄƒ a modifica direct `Material.stock`; este un flux de coerenÈ›Äƒ a inventarului, nu de consum real.
++  6. AjustÄƒri manuale: nu existÄƒ o rutÄƒ explicitÄƒ de ajustare manualÄƒ a stocului, nici un model `InventoryMovement`/`StockMovement` dedicat; cÄƒutarea de cod a evidenÈ›iat lipsa unei cÄƒi de ajustare persistentÄƒ È™i auditatÄƒ.
++  7. Anulare/return/recuperare: nu existÄƒ un flux de revenire a stocului identificat Ã®n cod pentru anulÄƒri sau retururi. Nu s-a gÄƒsit un mecanism persistent de restock sau de reverse inventory Ã®ntr-un model separat.
++- Mecanismul existent de trasabilitate È™i reconciliere:
++  - Nu existÄƒ un registru dedicat de miÈ™cÄƒri de stoc (`InventoryMovement`, `StockMovement`, etc.) Ã®n [prisma/schema.prisma](../prisma/schema.prisma).
++  - Trasabilitatea existentÄƒ este dispersatÄƒ Ã®ntre:
++    - `MaterialUsage` pentru consumul de materiale;
++    - `JobMaterialUsage` pentru consumul pe job;
++    - `InventoryItem` pentru sold curent;
++    - `PurchaseOrderEvent` pentru primirea PO;
++    - `Material.stock` pentru soldul materialului.
++  - Reconcilierea este posibilÄƒ doar prin agregare È™i verificare comparativÄƒ Ã®ntre aceste entitÄƒÈ›i, nu printr-un jurnal centralizat de miÈ™care.
++- Defect demonstrat È™i remediat:
++  - defect: `src/app/api/purchase-orders/[id]/receive/route.ts` a incrementat de douÄƒ ori aceeaÈ™i cantitate, deoarece a fÄƒcut `upsert(... increment ...)` apoi o actualizare suplimentarÄƒ `quantity = inventory.quantity + item.quantity`.
++  - remediere: s-a eliminat `inventoryItem.update()` redundant din ruta de recepÈ›ie; rÄƒmÃ¢ne doar `upsert` atomic cu increment.
++  - dovadÄƒ: testul de regresie [src/__tests__/purchase-order-receive.test.ts](../src/__tests__/purchase-order-receive.test.ts) Ã®mpiedicÄƒ dublarea cÃ¢teodatÄƒ pentru aceeaÈ™i cantitate recepÈ›ionatÄƒ.
++- VerificÄƒri de concurenÈ›Äƒ, retry È™i idempotentÄƒ:
++  - Fluxul de consum de job are guard-uri de duplicare (`jobMaterialUsage.findFirst` + `@@unique([jobId, materialId])`) È™i `updateMany({ where: { materialId, quantity: { gte: consumed } } })`, care previn stoc negativ È™i duplicate la retry/concurenÈ›Äƒ.
++  - Fluxul de recepÈ›ie are atomic `upsert` cu `increment` È™i nu mai face o actualizare dublÄƒ; totuÈ™i nu existÄƒ un mecanism de idempotency specific pentru duplicate de evenimente de recepÈ›ie, deci retry-ul poate repeta o recepÈ›ie dacÄƒ cererea este trimisÄƒ de douÄƒ ori cu aceeaÈ™i cantitate.
++  - Pentru `InventoryItem.quantity` È™i `Material.stock`, nu existÄƒ un audit automat de reconciliere; diferenÈ›ele pot exista dacÄƒ alte cÄƒi modificÄƒ unul dintre solduri fÄƒrÄƒ sÄƒ pÄƒstreze È™i celÄƒlalt Ã®n aceeaÈ™i tranzacÈ›ie.
++- Starea MIS-007:
++  - verificat: recepÈ›ia PO È™i consumul materialelor (inclusiv consumabilele de job) au fost analizate È™i defectul demonstrat de dublare a fost corectat;
++  - nefinalizat: inventarul nu este complet reconciliat, deoarece nu existÄƒ un registru central de miÈ™cÄƒri, nici o rutÄƒ de audit È™i nici un mecanism de anulare/return cu reverse stock verificat.
++  - riscuri rÄƒmase: `Material.stock` È™i `InventoryItem.quantity` nu sunt considerate Ã®n mod sigur echivalente; lipsesc cÄƒile de audit È™i de ajustare autorizatÄƒ pentru diferenÈ›e; lipsesc reverse stock pentru anulÄƒri/retururi.
++- Task urmÄƒtor recomandat: implementarea unui model minimal de `StockMovement` È™i a unei rute de audit de reconciliere fÄƒrÄƒ ajustare automatÄƒ, pentru a face explicaÈ›ia miÈ™cÄƒrilor de stoc verificabilÄƒ È™i auditabilÄƒ.
++
++## MIS-008 â€“ Registru persistent al miÈ™cÄƒrilor de stoc
++- Scop: implementarea unui registru auditat pentru intrÄƒrile È™i ieÈ™irile de stoc, fÄƒrÄƒ a reconstrui soldurile È™i fÄƒrÄƒ ajustÄƒri automate.
++- Modelul minim definit Ã®n [prisma/schema.prisma](../prisma/schema.prisma):
++  - `StockMovement` cu cÃ¢mpuri: `materialId`, `inventoryItemId`, `direction`, `type`, `quantity`, `unit`, `referenceType`, `referenceId`, `actorId`, `idempotencyKey`, `note`, `createdAt`.
++  - Enumerari: `StockMovementDirection` (`IN`, `OUT`) È™i `StockMovementType` (`PURCHASE_RECEIPT`, `PRODUCTION_CONSUMPTION`, `MATERIAL_CONSUMPTION`, `INVENTORY_SYNC`, `MANUAL_ADJUSTMENT`, `RETURN`, `CANCELLATION`).
++  - RelaÈ›ii: `StockMovement` -> `Material`, opÈ›ional -> `InventoryItem`.
++- Surse distincte de inventar pÄƒstrate separat:
++  - `Material.stock` rÄƒmÃ¢ne stocul de gestionare al materialului, folosit de fluxurile de consum È™i low-stock.
++  - `InventoryItem.quantity` rÄƒmÃ¢ne stocul de inventar, folosit pentru sincronizare È™i disponibilitate.
++  - Stabilirea lor ca valori distincte este pÄƒstratÄƒ Ã®n model È™i nu s-a fuzionat Ã®ntr-un singur cÃ¢mp.
++- Fluxurile integrate Ã®n aceeaÈ™i tranzacÈ›ie È™i cu miÈ™care auditabilÄƒ:
++  1. RecepÈ›ie PO: [src/app/api/purchase-orders/[id]/receive/route.ts](../src/app/api/purchase-orders/[id]/receive/route.ts) â€” `inventoryItem.upsert()` + `stockMovement.create()` Ã®n aceeaÈ™i tranzacÈ›ie, direcÈ›ie `IN`, tip `PURCHASE_RECEIPT`.
++  2. Consumul material direct: [src/app/api/admin/materials/[id]/consume/route.ts](../src/app/api/admin/materials/[id]/consume/route.ts) â€” `materialUsage.create()` + `material.update()` + `stockMovement.create()`, direcÈ›ie `OUT`, tip `MATERIAL_CONSUMPTION`.
++  3. Consumul material din job: [src/app/api/jobs/[jobId]/consume-material/route.ts](../src/app/api/jobs/[jobId]/consume-material/route.ts) â€” `jobMaterialUsage.create()` + `inventoryItem.updateMany()` + `material.updateMany()` + `stockMovement.create()`, direcÈ›ie `OUT`, tip `PRODUCTION_CONSUMPTION`.
++- ProtecÈ›ia la retry/idempotency:
++  - idempotency key calculatÄƒ din `materialId + direction + type + referenceType + referenceId + quantity + unit`;
++  - Ã®nainte de creare, cÄƒutarea `stockMovement.findFirst({ where: { idempotencyKey } })` previne dublarea miÈ™cÄƒrilor Ã®n caz de retry.
++- Audit read-only:
++  - [src/app/api/inventory/audit/route.ts](../src/app/api/inventory/audit/route.ts) expune diferenÈ›e de reconciliere Ã®ntre soldul curent (`Material.stock`) È™i delta calculat din miÈ™cÄƒrile persistate.
++  - funcÈ›ia `getStockMovementAudit()` din [src/lib/stock-movements.ts](../src/lib/stock-movements.ts) este read-only È™i nu modificÄƒ soldul.
++- Tipuri de miÈ™cÄƒri Ã®ncÄƒ neÃ®nregistrate:
++  - ajustÄƒri manuale de stoc;
++  - retururi È™i anulÄƒri de livrare/recepÈ›ie;
++  - sincronizÄƒrile externe de inventar (`INVENTORY_SYNC`) sunt modelate Ã®n enum, dar nu sunt Ã®ncÄƒ create automat de la o rutÄƒ de sincronizare existentÄƒ;
++  - orice alterare stocului prin fluxuri never analizate Ã®n acest task rÄƒmÃ¢ne neÃ®nregistratÄƒ.
++- Stare realÄƒ MIS-008:
++  - implementat: modelul, integrÄƒrile pentru recepÈ›ie È™i consum, auditul read-only, protecÈ›ia la retry È™i testele de regresie;
++  - Ã®ncÄƒ incomplet: scrierea automatizatÄƒ pentru toate tipurile de miÈ™care È™i reconcilierea completÄƒ a inventarului la nivelul Ã®ntregului sistem.
++- Rezultate reale testare:
++  - comandÄƒ: `Set-Location 'E:\sanduta.art'; npx vitest run src/__tests__/purchase-order-receive.test.ts src/__tests__/jobs-consume-material.test.ts src/__tests__/stock-movement-ledger.test.ts`
++  - ieÈ™ire: 0
++  - rezultate: 3 fiÈ™iere, 9 teste, toate trecute.
++
++## VerificÄƒri relevante MIS-007
++- ComandÄƒ: `npx vitest run src/__tests__/purchase-order-receive.test.ts src/__tests__/jobs-consume-material.test.ts`
++- IeÈ™ire: 0
++- Rezultat: 2 fiÈ™iere, 6 teste, toate trecute.
++- ObservaÈ›ie: este validat defectul de recepÈ›ie dublatÄƒ È™i fluxul de consum de materiale, dar nu este o reconciliere completÄƒ a Ã®ntregului inventar.
++
++## MIS-010 â€“ Remediere atomicÄƒ a Stock Movement Ledger
++- Scop: remedia defectele de idempotency È™i reconciliere identificate Ã®n auditul MIS-009, fÄƒrÄƒ a declara complet un registru care nu este Ã®ncÄƒ validat pe toate fluxurile de stoc.
++- Implementat:
++  - cheile de idempotency sunt generate È™i validate Ã®nainte de orice modificare a soldului;
++  - crearea miÈ™cÄƒrii È™i actualizarea soldului apar Ã®n aceeaÈ™i tranzacÈ›ie, cu `idempotencyKey` verificat Ã®nainte de decrementare/incrementare;
++  - reutilizarea aceleiaÈ™i chei cu payload diferit este respinsÄƒ explicit;
++  - rÄƒspunsul de audit separÄƒ explicit `Material` de `InventoryItem`, iar cazul fÄƒrÄƒ sold iniÈ›ial este marcat ca `history incomplete` Ã®n loc de discrepanÈ›Äƒ certÄƒ;
++  - testele de regresie valideazÄƒ retry identic, payload conflict, rollback la scriere eÈ™uatÄƒ È™i auditul separat.
++- Documentat È™i neexecutat:
++  - migrarea de unicitate pentru `stock_movements.idempotencyKey` este creatÄƒ Ã®n `prisma/migrations/20261029120000_add_stock_movement_idempotency_unique/migration.sql`; nu a fost aplicatÄƒ pe nicio bazÄƒ de date.
++- LimitÄƒri rÄƒmase:
++  - ajustÄƒrile manuale, returnÄƒrile, anulÄƒrile È™i sincronizÄƒrile externe nu sunt integrate È™i validate ca fluxuri de ledger complete;
++  - reconcilierea completÄƒ a inventarului necesitÄƒ solduri iniÈ›iale verificabile È™i evoluÈ›ia completÄƒ a tuturor tipurilor de miÈ™care.
++- Verificare relevantÄƒ:
++  - comandÄƒ: `Set-Location 'E:\sanduta.art'; npx vitest run src/__tests__/stock-movement-ledger.test.ts src/__tests__/purchase-order-receive.test.ts src/__tests__/jobs-consume-material.test.ts --run`
++  - ieÈ™ire: 0
++  - rezultat: 3 fiÈ™iere, 14 teste, toate trecute.
++- Verdict: `READY FOR REVIEW` pentru subsetul atomic de ledger È™i stoc, dar nu pentru completitudinea generalÄƒ a inventarului la toate tipurile de miÈ™care.

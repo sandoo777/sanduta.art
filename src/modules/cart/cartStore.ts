@@ -1,14 +1,11 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { recalculateItemPrice } from '@/lib/cart/recalculateItemPrice';
+import type { DimensionSelection } from '@/modules/configurator/types';
 
 export interface CartItemSpecifications {
-  dimensions: {
-    width: number;
-    height: number;
-    depth?: number;
-  };
-  material: {
+  dimensions?: DimensionSelection;
+  material?: {
     id: string;
     name: string;
   };
@@ -18,7 +15,7 @@ export interface CartItemSpecifications {
     type: string;
   }[];
   quantity: number;
-  productionTime: string;
+  productionTime?: string;
 }
 
 export interface CartItemUpsell {

@@ -1,269 +1,399 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
-import { Card, CardContent } from '@/components/ui/Card';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { ChevronDown, ChevronRight, Plus, Search } from 'lucide-react';
 import { LoadingState } from '@/components/ui/LoadingState';
-import { Plus, Search, Filter } from 'lucide-react';
 import { MachineCard } from './_components/MachineCard';
 import { MachineForm } from './_components/MachineForm';
-import { useMachines, searchMachines, filterMachines } from '@/modules/machines/useMachines';
-import type { Machine } from '@/modules/machines/types';
+import { EquipmentTypeCatalog } from './_components/EquipmentTypeCatalog';
+import { useMachines } from '@/modules/machines/useMachines';
+import type { Machine, EquipmentType } from '@/modules/machines/types';
 import { MACHINE_TYPES, MACHINE_STATUS_CONFIG } from '@/modules/machines/types';
+import type { EquipmentCatalogNode } from '@/modules/machines/catalog/equipmentTypeCatalog';
+import {
+  getCatalogEnumForCode,
+  getMachineCatalogTargets,
+  isConcreteEquipmentTypeNode,
+  type UnifiedViewMode,
+} from '@/modules/machines/unifiedEquipmentTree';
+
+interface CatalogPayloadItem {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  kind?: 'FAMILY' | 'GROUP' | 'EQUIPMENT_TYPE' | null;
+  parentId?: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+function classifyCodeKind(code: string, parentId: string | null): EquipmentCatalogNode['kind'] {
+  if (code.includes('.subcategory.') || code.includes('.category.')) return parentId ? 'category' : 'family';
+  if (code.includes('.feeding.') || code.includes('.support')) return 'feeding';
+  if (code.includes('.tech.') || code.includes('.technology')) return 'technology';
+  if (code.includes('.type.') || code.includes('.category')) return 'type';
+  if (code.includes('.family.')) return 'family';
+  return parentId ? 'type' : 'family';
+}
 
 export default function MachinesPage() {
-  const {
-    getMachines,
-    getMachineById,
-    createMachine,
-    updateMachine,
-    deleteMachine,
-  } = useMachines();
-
+  const searchParams = useSearchParams();
+  const { getMachines, getMachineById, createMachine, updateMachine, deleteMachine } = useMachines();
   const [machines, setMachines] = useState<Machine[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [activeOnly, setActiveOnly] = useState(false);
+  const [catalogNodes, setCatalogNodes] = useState<EquipmentCatalogNode[]>([]);
+  const [mode, setMode] = useState<UnifiedViewMode>(searchParams.get('mode') === 'admin' ? 'admin' : 'existing');
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingMachine, setEditingMachine] = useState<Machine | undefined>();
-  const [loadingData, setLoadingData] = useState(true);
-
+  const [preselectedType, setPreselectedType] = useState<EquipmentType | undefined>();
+  const [preselectedNameType, setPreselectedNameType] = useState<string | undefined>();
+  const [preselectedCatalogItemId, setPreselectedCatalogItemId] = useState<string | undefined>();
   const getMachinesRef = useRef(getMachines);
   getMachinesRef.current = getMachines;
 
   useEffect(() => {
     let cancelled = false;
-    setLoadingData(true);
-    getMachinesRef.current()
-      .then((data) => { if (!cancelled) setMachines(data); })
-      .catch((err) => console.error('Error loading machines:', err))
-      .finally(() => { if (!cancelled) setLoadingData(false); });
-    return () => { cancelled = true; };
-  }, []); // empty deps — runs exactly once on mount
+    setLoading(true);
+    Promise.all([
+      getMachinesRef.current(),
+      fetch('/api/admin/equipment-types', { credentials: 'include' }).then(async (response) => {
+        if (!response.ok) throw new Error('Nu am putut încărca arborele echipamentelor.');
+        return response.json() as Promise<CatalogPayloadItem[]>;
+      }),
+    ])
+      .then(([machineRows, payload]) => {
+        if (cancelled) return;
+        setMachines(machineRows);
+        const idToCode = new Map(payload.map((item) => [item.id, item.code]));
+        const nodes = payload.map((item): EquipmentCatalogNode => ({
+          id: item.code,
+          persistentId: item.id,
+          code: item.code,
+          parentId: item.parentId ? idToCode.get(item.parentId) ?? null : null,
+          name: item.name,
+          kind: classifyCodeKind(item.code, item.parentId ?? null),
+          persistentKind: item.kind ?? null,
+          description: item.description ?? undefined,
+          tags: [item.isActive ? 'activ' : 'arhivat'],
+          sortOrder: item.sortOrder,
+        }));
+        setCatalogNodes(nodes);
 
-  const loadMachines = async () => {
-    setLoadingData(true);
-    try {
-      const data = await getMachinesRef.current();
-      setMachines(data);
-      console.log('MACHINES_REFRESH_COMPLETE', { count: data.length });
-    } catch (err) {
-      console.error('MACHINES_REFRESH_FAILED', err);
-      throw err;
-    } finally {
-      setLoadingData(false);
+        const byId = new Map(nodes.map((node) => [node.id, node]));
+        const initialExpanded = new Set(nodes.filter((node) => node.parentId === null).map((node) => node.id));
+
+        // In operational mode, pre-open ancestors for active machines so cards are visible immediately.
+        for (const machine of machineRows.filter((item) => item.active)) {
+          for (const target of getMachineCatalogTargets(machine)) {
+            let current = byId.get(target);
+            while (current?.parentId) {
+              initialExpanded.add(current.parentId);
+              current = byId.get(current.parentId);
+            }
+          }
+        }
+
+        setExpanded(initialExpanded);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Eroare la încărcarea echipamentelor.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const nodeById = useMemo(() => new Map(catalogNodes.map((node) => [node.id, node])), [catalogNodes]);
+
+  useEffect(() => {
+    if (mode !== 'all') return;
+    setExpanded((current) => {
+      const next = new Set(current);
+      for (const node of catalogNodes) {
+        if (node.parentId === null) next.add(node.id);
+      }
+
+      for (const machine of machines) {
+        for (const target of getMachineCatalogTargets(machine)) {
+          let cursor = nodeById.get(target);
+          while (cursor?.parentId) {
+            next.add(cursor.parentId);
+            cursor = nodeById.get(cursor.parentId);
+          }
+        }
+      }
+
+      return next;
+    });
+  }, [catalogNodes, machines, mode, nodeById]);
+
+  const visibleNodes = useMemo(() => {
+    if (mode === 'all') {
+      if (!query.trim()) return catalogNodes;
+      const normalized = query.toLowerCase().trim();
+      const included = new Set<string>();
+
+      for (const machine of machines) {
+        if (`${machine.name} ${machine.type} ${machine.status}`.toLowerCase().includes(normalized)) {
+          for (const target of getMachineCatalogTargets(machine)) {
+            let current = nodeById.get(target);
+            while (current) {
+              included.add(current.id);
+              current = current.parentId ? nodeById.get(current.parentId) : undefined;
+            }
+          }
+        }
+      }
+
+      for (const node of catalogNodes) {
+        if (`${node.name} ${node.description ?? ''}`.toLowerCase().includes(normalized)) {
+          let current: EquipmentCatalogNode | undefined = node;
+          while (current) {
+            included.add(current.id);
+            current = current.parentId ? nodeById.get(current.parentId) : undefined;
+          }
+        }
+      }
+      return catalogNodes.filter((node) => included.has(node.id));
     }
+
+    const normalized = query.toLowerCase().trim();
+    const activeMachines = machines.filter((machine) => machine.active);
+    const relevantIds = new Set<string>();
+    for (const machine of activeMachines) {
+      if (query.trim()) {
+        if (!`${machine.name} ${machine.type} ${machine.status}`.toLowerCase().includes(normalized)) continue;
+      }
+      for (const target of getMachineCatalogTargets(machine)) relevantIds.add(target);
+    }
+
+    const included = new Set<string>();
+    for (const id of relevantIds) {
+      let current = nodeById.get(id);
+      while (current) {
+        included.add(current.id);
+        current = current.parentId ? nodeById.get(current.parentId) : undefined;
+      }
+    }
+
+    if (query.trim() && relevantIds.size === 0) {
+      const normalized = query.toLowerCase().trim();
+      for (const node of catalogNodes) {
+        if (`${node.name} ${node.description ?? ''}`.toLowerCase().includes(normalized)) {
+          let current: EquipmentCatalogNode | undefined = node;
+          while (current) {
+            included.add(current.id);
+            current = current.parentId ? nodeById.get(current.parentId) : undefined;
+          }
+        }
+      }
+    }
+
+    return catalogNodes.filter((node) => included.has(node.id));
+  }, [catalogNodes, machines, mode, nodeById, query]);
+
+  const machinesByTarget = useMemo(() => {
+    const grouped = new Map<string, Machine[]>();
+    for (const machine of machines) {
+      if (mode === 'existing' && !machine.active) continue;
+      const targets = getMachineCatalogTargets(machine);
+      if (targets.length === 0) {
+        grouped.set('__unclassified__', [...(grouped.get('__unclassified__') ?? []), machine]);
+      } else {
+        for (const target of targets) grouped.set(target, [...(grouped.get(target) ?? []), machine]);
+      }
+    }
+    return grouped;
+  }, [machines, mode]);
+
+  const unclassified = (machinesByTarget.get('__unclassified__') ?? []).filter((machine) => {
+    if (mode === 'existing' && !machine.active) return false;
+    if (!query.trim()) return true;
+    const normalized = query.toLowerCase().trim();
+    return `${machine.name} ${machine.type} ${machine.status}`.toLowerCase().includes(normalized);
+  });
+
+  const openCreate = (node?: EquipmentCatalogNode) => {
+    if (node) {
+      const enumType = getCatalogEnumForCode(node.code ?? node.id);
+      setPreselectedType(enumType ?? undefined);
+      setPreselectedNameType(enumType ? MACHINE_TYPES.find((item) => item.equipmentType === enumType)?.value : undefined);
+      setPreselectedCatalogItemId(node.persistentId ?? node.id);
+    } else {
+      setPreselectedType(undefined);
+      setPreselectedNameType(undefined);
+      setPreselectedCatalogItemId(undefined);
+    }
+    setEditingMachine(undefined);
+    setShowForm(true);
   };
 
-  const filteredMachines = useMemo(() => {
-    let result = searchMachines(machines, searchTerm);
-    result = filterMachines(result, { type: typeFilter, status: statusFilter, activeOnly });
-    return result;
-  }, [machines, searchTerm, typeFilter, statusFilter, activeOnly]);
-
-  const stats = useMemo(() => {
-    const available = machines.filter((m) => m.status === 'AVAILABLE').length;
-    const busy = machines.filter((m) => m.status === 'BUSY').length;
-    const maintenance = machines.filter((m) => m.status === 'MAINTENANCE').length;
-    const types = new Set(machines.map((m) => m.type)).size;
-    return { total: machines.length, available, busy, maintenance, types };
-  }, [machines]);
+  const openEdit = async (machine: Machine) => {
+    try {
+      setEditingMachine(await getMachineById(machine.id));
+    } catch {
+      setEditingMachine(machine);
+    }
+    setShowForm(true);
+  };
 
   const handleCreate = async (data: Parameters<typeof createMachine>[0]) => {
-    console.log('MACHINE_CREATE_SUBMIT_START', { name: data.name });
-    const createdMachine = await createMachine(data);
-    setMachines((current) => [createdMachine, ...current]);
-    handleCloseForm();
-    void loadMachines().catch((refreshError) => {
-      console.error('MACHINE_CREATE_REFRESH_AFTER_SUCCESS_FAILED', refreshError);
-    });
-    console.log('MACHINE_CREATE_FLOW_DONE');
+    await createMachine(data);
+    setShowForm(false);
+    setEditingMachine(undefined);
+    const refreshed = await getMachinesRef.current();
+    setMachines(refreshed);
   };
 
   const handleUpdate = async (data: Parameters<typeof updateMachine>[1]) => {
-    console.log('MACHINE_UPDATE_SUBMIT_START', {
-      editingMachineId: editingMachine?.id,
-      name: data.name,
-      equipmentType: data.equipmentType,
-    });
-
-    if (editingMachine) {
-      const updatedMachine = await updateMachine(editingMachine.id, data);
-      console.log('MACHINE_UPDATE_API_SUCCESS', {
-        id: updatedMachine.id,
-        name: updatedMachine.name,
-      });
-
-      setMachines((current) => current.map((machine) => (
-        machine.id === updatedMachine.id ? updatedMachine : machine
-      )));
-
-      console.log('MACHINE_UPDATE_CLOSE_MODAL');
-      handleCloseForm();
-
-      void loadMachines().catch((refreshError) => {
-        // Refresh failure should not block a successful save UX.
-        console.error('MACHINE_UPDATE_REFRESH_AFTER_SUCCESS_FAILED', refreshError);
-      });
-
-      console.log('MACHINE_UPDATE_FLOW_DONE');
-    } else {
-      console.warn('MACHINE_UPDATE_SKIPPED_NO_EDITING_MACHINE');
-    }
+    if (!editingMachine) return;
+    await updateMachine(editingMachine.id, data);
+    setShowForm(false);
+    setEditingMachine(undefined);
+    const refreshed = await getMachinesRef.current();
+    setMachines(refreshed);
   };
 
   const handleDelete = async (id: string) => {
     await deleteMachine(id);
-    await loadMachines();
+    const refreshed = await getMachinesRef.current();
+    setMachines(refreshed);
   };
 
-  const handleEdit = async (machine: Machine) => {
-    try {
-      const detailedMachine = await getMachineById(machine.id);
-      setEditingMachine(detailedMachine);
-    } catch {
-      // Keep edit usable even if details fetch fails.
-      setEditingMachine(machine);
-    }
-
-    setShowForm(true);
+  const toggleExpanded = (id: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
-  const handleCloseForm = () => {
-    setShowForm(false);
-    setEditingMachine(undefined);
+  const renderNode = (node: EquipmentCatalogNode, depth = 0) => {
+    const children = visibleNodes.filter((candidate) => candidate.parentId === node.id);
+    const isSearchOpen = query.trim().length > 0;
+    const isExpanded = isSearchOpen || expanded.has(node.id);
+    const nodeMachines = machinesByTarget.get(node.id) ?? [];
+    const isArchived = node.tags?.includes('arhivat') === true;
+    const canAddMachine = !isArchived && (
+      node.persistentKind === 'EQUIPMENT_TYPE' ||
+      (isConcreteEquipmentTypeNode(node) && getCatalogEnumForCode(node.code ?? node.id) !== null)
+    );
+
+    return (
+      <div key={node.id}>
+        <div className="flex items-start gap-2 rounded-lg px-3 py-2 hover:bg-gray-50" style={{ marginLeft: `${depth * 20}px` }}>
+          {children.length > 0 ? (
+            <button type="button" className="mt-0.5 rounded p-1 text-gray-500 hover:bg-gray-100" onClick={() => toggleExpanded(node.id)} aria-label={`${isExpanded ? 'Restrânge' : 'Extinde'} ${node.name}`}>
+              {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+            </button>
+          ) : <span className="mt-1 h-6 w-6" />}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-gray-900">{node.name}</span>
+              {node.tags?.includes('arhivat') && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">Arhivat</span>}
+            </div>
+            {mode !== 'admin' && nodeMachines.map((machine) => (
+              <MachineCard
+                key={machine.id}
+                compact
+                machine={machine}
+                onEdit={(item) => void openEdit(item)}
+                onDetails={(item) => void openEdit(item)}
+                onDelete={(id) => void handleDelete(id)}
+              />
+            ))}
+            {canAddMachine && mode !== 'admin' && (
+              <button type="button" onClick={() => openCreate(node)} className="mt-2 flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">
+                <Plus className="h-3 w-3" /> Adaugă echipament
+              </button>
+            )}
+          </div>
+        </div>
+        {isExpanded && children.map((child) => renderNode(child, depth + 1))}
+      </div>
+    );
   };
 
-  if (loadingData) {
-    return <LoadingState text="Se încarcă echipamentele..." />;
-  }
+  const roots = visibleNodes.filter((node) => node.parentId === null || !visibleNodes.some((candidate) => candidate.id === node.parentId));
+
+  if (loading) return <LoadingState text="Se încarcă arborele echipamentelor..." />;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Echipamente</h1>
-          <p className="text-gray-600 mt-1">Gestionează echipamentele utilizate în producție</p>
+          <p className="mt-1 text-gray-600">Arbore echipamente și utilaje fizice asociate</p>
         </div>
-        <button
-          onClick={() => setShowForm(true)}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-        >
-          <Plus className="h-5 w-5" />
-          <span>Adaugă Echipament</span>
-        </button>
       </div>
 
-      {/* Stats Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4">
-        <Card padding="sm">
-          <CardContent>
-            <div className="text-xs text-gray-500">Total</div>
-            <div className="text-2xl font-bold text-gray-900 mt-1">{stats.total}</div>
-          </CardContent>
-        </Card>
-        <div className="bg-green-50 rounded-lg border border-green-200 p-4">
-          <div className="text-xs text-green-700">Libere</div>
-          <div className="text-2xl font-bold text-green-700 mt-1">{stats.available}</div>
-        </div>
-        <div className="bg-yellow-50 rounded-lg border border-yellow-200 p-4">
-          <div className="text-xs text-yellow-700">Ocupate</div>
-          <div className="text-2xl font-bold text-yellow-700 mt-1">{stats.busy}</div>
-        </div>
-        <div className="bg-red-50 rounded-lg border border-red-200 p-4">
-          <div className="text-xs text-red-700">Mentenanță</div>
-          <div className="text-2xl font-bold text-red-700 mt-1">{stats.maintenance}</div>
-        </div>
-        <Card padding="sm">
-          <CardContent>
-            <div className="text-xs text-gray-500">Tipuri</div>
-            <div className="text-2xl font-bold text-blue-600 mt-1">{stats.types}</div>
-          </CardContent>
-        </Card>
-      </div>
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-3 flex-wrap">
-        {/* Search */}
-        <div className="flex-1 min-w-48 relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Caută după nume..."
-            className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-          />
-        </div>
-
-        {/* Status Filter */}
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-        >
-          <option value="all">Toate statusurile</option>
-          {(Object.entries(MACHINE_STATUS_CONFIG) as [string, { label: string }][]).map(([key, cfg]) => (
-            <option key={key} value={key}>{cfg.label}</option>
+      <div className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-white p-3 lg:flex-row lg:items-center">
+        <div className="flex flex-wrap gap-2">
+          {([
+            ['existing', 'Utilaje existente'],
+            ['all', 'Toate tipurile'],
+            ['admin', 'Administrare arbore'],
+          ] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)} className={`rounded-lg px-3 py-2 text-sm ${mode === value ? 'bg-gray-900 text-white' : 'border border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
+              {label}
+            </button>
           ))}
-        </select>
-
-        {/* Type Filter */}
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-        >
-          <option value="all">Toate tipurile</option>
-          {MACHINE_TYPES.map((type) => (
-            <option key={type.value} value={type.value}>{type.label}</option>
-          ))}
-        </select>
-
-        {/* Active Only */}
-        <label className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-300 rounded-lg cursor-pointer hover:bg-gray-50 text-sm">
-          <input
-            type="checkbox"
-            checked={activeOnly}
-            onChange={(e) => setActiveOnly(e.target.checked)}
-            className="h-4 w-4 text-blue-600 border-gray-300 rounded"
-          />
-          <span className="font-medium text-gray-700">Doar active</span>
-        </label>
+        </div>
+        {mode !== 'admin' && (
+          <div className="relative min-w-64 flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Caută tip sau utilaj..." className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm" />
+          </div>
+        )}
       </div>
 
-      {/* Machines Grid */}
-      {filteredMachines.length === 0 ? (
-        <div className="text-center py-16 bg-white rounded-lg border border-gray-200">
-          <Filter className="h-10 w-10 mx-auto text-gray-300 mb-3" />
-          <p className="text-gray-500">
-            {searchTerm || typeFilter !== 'all' || statusFilter !== 'all' || activeOnly
-              ? 'Nu s-au găsit echipamente cu filtrele aplicate'
-              : 'Nu există echipamente. Adaugă primul echipament.'}
-          </p>
-        </div>
+      {mode === 'admin' ? (
+        <EquipmentTypeCatalog onRequestCreateMachine={(node) => openCreate(node)} />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredMachines.map((machine) => (
-            <MachineCard
-              key={machine.id}
-              machine={machine}
-              onEdit={handleEdit}
-              onDelete={handleDelete}
-            />
-          ))}
+        <div className="rounded-lg border border-gray-200 bg-white p-3">
+          {roots.length > 0 ? roots.map((root) => renderNode(root)) : (
+            <p className="py-12 text-center text-sm text-gray-500">Nu există echipamente sau ramuri care să corespundă filtrului.</p>
+          )}
+          {mode === 'existing' && unclassified.length > 0 && (
+            <div className="mt-3 border-t border-gray-200 pt-3" style={{ marginLeft: '0' }}>
+              <div className="px-3 py-2 font-semibold text-gray-900">Neclasificate</div>
+              {unclassified.map((machine) => (
+                <div key={machine.id} className="mx-3">
+                  <MachineCard
+                    compact
+                    machine={machine}
+                    onEdit={(item) => void openEdit(item)}
+                    onDetails={(item) => void openEdit(item)}
+                    onDelete={(id) => void handleDelete(id)}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Form Modal */}
       {showForm && (
         <MachineForm
           machine={editingMachine}
+          initialType={preselectedNameType}
+          initialEquipmentType={preselectedType}
+          initialEquipmentTypeCatalogItemId={preselectedCatalogItemId}
           onSubmit={editingMachine ? handleUpdate : handleCreate}
-          onClose={handleCloseForm}
+          onClose={() => { setShowForm(false); setEditingMachine(undefined); }}
         />
-      )}
+      )
+      }
     </div>
   );
 }

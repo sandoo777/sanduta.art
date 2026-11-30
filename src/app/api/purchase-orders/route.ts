@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma, PurchaseOrderStatus } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { createErrorResponse, logApiError, logger } from '@/lib/logger';
@@ -20,8 +21,10 @@ export async function GET(request: NextRequest) {
     const safePage = Number.isFinite(page) && page > 0 ? page : 1;
     const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 20;
 
-    const where: any = {
-      ...(status ? { status: status as any } : {}),
+    const where: Prisma.PurchaseOrderWhereInput = {
+      ...(status && Object.values(PurchaseOrderStatus).includes(status as PurchaseOrderStatus)
+        ? { status: status as PurchaseOrderStatus }
+        : {}),
       ...(supplierId ? { supplierId } : {}),
       ...(fromDate ? { createdAt: { gte: new Date(fromDate) } } : {}),
       ...(toDate ? { createdAt: { lte: new Date(`${toDate}T23:59:59.999Z`) } } : {}),

@@ -1,0 +1,108 @@
+{
+  "timestamp": "2026-11-21T15:26:25.720Z",
+  "baseUrl": "http://localhost:3000",
+  "machine": {
+    "id": "cmun8g92z0000ikdifo301eru",
+    "name": "Ricoh pro c5200"
+  },
+  "checks": {
+    "generalLoaded": true,
+    "compatibilitiesPreserved": true,
+    "technicalShown": true,
+    "maintenanceAccessible": true,
+    "tabNavigationPreservesInput": true,
+    "noInvalidTestOptions": true,
+    "saveContractCapturedWithoutWrite": true,
+    "openedWithDetailFetchById": true
+  },
+  "saveContract": {
+    "method": "PATCH",
+    "url": "http://localhost:3000/api/admin/machines/cmun8g92z0000ikdifo301eru",
+    "payload": {
+      "name": "Ricoh pro c5200 __ui_check",
+      "type": "Digital Printer",
+      "equipmentType": "DIGITAL_COLOR",
+      "status": "AVAILABLE",
+      "speed": "",
+      "maxWidth": null,
+      "maxHeight": null,
+      "operatorCostPerHour": 225,
+      "energyConsumptionKw": 2.4,
+      "costPerHour": null,
+      "speedM2PerHour": null,
+      "inkPerM2": null,
+      "materialPerM2": null,
+      "headAmortPerM2": null,
+      "printerAmortPerM2": null,
+      "maintCostPerM2": null,
+      "costClickColor": null,
+      "costClickBW": null,
+      "servicePerClick": null,
+      "maxFormat": "SRA3",
+      "maxGramWeight": null,
+      "speedPpm": null,
+      "compatibleMaterialIds": [
+        "cmuqxq4la0001kkdi5rwm9uie",
+        "cmuqxpm3e0000kkdisu7cmclf"
+      ],
+      "compatiblePrintMethodIds": [],
+      "active": true,
+      "speedProfiles": [
+        {
+          "minWeight": 0,
+          "maxWeight": 120,
+          "speedPpm": 80
+        },
+        {
+          "minWeight": 121,
+          "maxWeight": 200,
+          "speedPpm": 60
+        },
+        {
+          "minWeight": 201,
+          "maxWeight": 300,
+          "speedPpm": 40
+        }
+      ],
+      "maintenanceComponents": [
+        {
+          "name": "",
+          "cost": 0,
+          "expectedLifetimePages": 1
+        }
+      ]
+    },
+    "payloadKeys": [
+      "active",
+      "compatibleMaterialIds",
+      "compatiblePrintMethodIds",
+      "costClickBW",
+      "costClickColor",
+      "costPerHour",
+      "energyConsumptionKw",
+      "equipmentType",
+      "headAmortPerM2",
+      "inkPerM2",
+      "maintCostPerM2",
+      "maintenanceComponents",
+      "materialPerM2",
+      "maxFormat",
+      "maxGramWeight",
+      "maxHeight",
+      "maxWidth",
+      "name",
+      "operatorCostPerHour",
+      "printerAmortPerM2",
+      "servicePerClick",
+      "speed",
+      "speedM2PerHour",
+      "speedPpm",
+      "speedProfiles",
+      "status",
+      "type"
+    ],
+    "missingKeys": [],
+    "blockedRealWrite": true
+  },
+  "failures": []
+}

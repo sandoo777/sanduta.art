@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Plus, Search, Filter } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent } from '@/components/ui/Card';
@@ -30,28 +30,45 @@ export default function FinishingPage() {
   const [editingOperation, setEditingOperation] = useState<FinishingOperation | undefined>();
   const [loadingData, setLoadingData] = useState(true);
 
-  // Use a ref to hold the latest getFinishingOperations — prevents the function
-  // from appearing as a changing dependency and causing an infinite render loop.
-  const getFnRef = useRef(getFinishingOperations);
-  getFnRef.current = getFinishingOperations;
+  const loadOperations = useCallback(async () => {
+    setLoadingData(true);
+
+    try {
+      const data = await getFinishingOperations();
+      setOperations(data);
+    } catch (err) {
+      console.error('Error loading operations:', err);
+    } finally {
+      setLoadingData(false);
+    }
+  }, [getFinishingOperations]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoadingData(true);
-    getFnRef.current()
-      .then((data) => { if (!cancelled) setOperations(data); })
-      .catch((err) => console.error('Error loading operations:', err))
-      .finally(() => { if (!cancelled) setLoadingData(false); });
-    return () => { cancelled = true; };
-  }, []); // ← empty deps: runs exactly once on mount
 
-  const loadOperations = () => {
-    setLoadingData(true);
-    getFnRef.current()
-      .then((data) => setOperations(data))
-      .catch((err) => console.error('Error loading operations:', err))
-      .finally(() => setLoadingData(false));
-  };
+    const fetchOperations = async () => {
+      setLoadingData(true);
+
+      try {
+        const data = await getFinishingOperations();
+        if (!cancelled) {
+          setOperations(data);
+        }
+      } catch (err) {
+        console.error('Error loading operations:', err);
+      } finally {
+        if (!cancelled) {
+          setLoadingData(false);
+        }
+      }
+    };
+
+    void fetchOperations();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getFinishingOperations]);
 
   const filteredOperations = useMemo(() => {
     let result = searchFinishingOperations(operations, searchTerm);

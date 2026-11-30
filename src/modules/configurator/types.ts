@@ -1,11 +1,11 @@
-import type { ProductType } from '@/modules/products/types';
+import type { ProductType } from '../products/types';
 import type {
   ProductOption,
   ProductPricing,
   ProductProduction,
   ProductDimensions,
   ProductSEO,
-} from '@/modules/products/productBuilder.types';
+} from '../products/productBuilder.types';
 
 export type DimensionUnit = 'mm' | 'cm' | 'm';
 
@@ -100,17 +100,21 @@ export interface ConfiguratorProduct {
   };
 }
 
+export interface DimensionSelection {
+  width?: number;
+  height?: number;
+  depth?: number;
+  unit?: DimensionUnit;
+  [key: string]: number | string | boolean | null | undefined;
+}
+
 export interface ConfiguratorSelections {
   materialId?: string;
   printMethodId?: string;
   finishingIds: string[];
   options: Record<string, string | string[]>;
   quantity: number;
-  dimension?: {
-    width?: number;
-    height?: number;
-    unit?: DimensionUnit;
-  };
+  dimension?: DimensionSelection;
 }
 
 export interface ConfiguratorPriceBreak {

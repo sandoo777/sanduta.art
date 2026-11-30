@@ -131,11 +131,12 @@ async function testSettings() {
         },
       });
       console.log("✗ Duplicate email was not rejected");
-    } catch (_error) {
-      if (error.code === "P2002") {
+    } catch (error: unknown) {
+      const prismaError = error as { code?: string; message?: string };
+      if (prismaError.code === "P2002") {
         console.log("✓ Duplicate email correctly rejected");
       } else {
-        console.log("✗ Unexpected error:", (error as Error).message);
+        console.log("✗ Unexpected error:", prismaError.message ?? String(error));
       }
     }
     console.log("");
@@ -239,9 +240,9 @@ async function testSettings() {
     console.log("========================================");
     console.log("All Tests Completed Successfully!");
     console.log("========================================");
-  } catch (_error) {
+  } catch (error: unknown) {
     console.error("Test failed with error:", error);
-    
+
     // Cleanup
     if (testUserId) {
       try {
@@ -249,7 +250,7 @@ async function testSettings() {
           where: { id: testUserId },
         });
         console.log("Cleanup: Test user deleted");
-      } catch (cleanupError) {
+      } catch (cleanupError: unknown) {
         console.error("Cleanup failed:", cleanupError);
       }
     }

@@ -156,11 +156,31 @@ export async function PATCH(
       }
     }
 
+    if (categoryId !== undefined && !categoryId) {
+      return NextResponse.json(
+        { error: "Category is required" },
+        { status: 400 }
+      );
+    }
+
     if (saleUnit !== undefined && saleUnit !== 'M2' && saleUnit !== 'UNIT') {
       return NextResponse.json(
         { error: 'saleUnit trebuie să fie M2 sau UNIT' },
         { status: 400 }
       );
+    }
+
+    if (materialId !== undefined && materialId) {
+      const material = await prisma.material.findUnique({
+        where: { id: materialId },
+        select: { id: true },
+      });
+      if (!material) {
+        return NextResponse.json(
+          { error: 'Material not found' },
+          { status: 400 }
+        );
+      }
     }
 
     if (pricePerM2 !== undefined && Number(pricePerM2) < 0) {
@@ -279,14 +299,24 @@ export async function PATCH(
     if (isOutsourced) {
       updateData.pricePerM2 = null;
       updateData.pricePerUnit = null;
-      updateData.materialId = null;
+      updateData.defaultMaterial = { disconnect: true };
     } else {
-      if (pricePerM2 !== undefined) updateData.pricePerM2 = pricePerM2;
-      if (pricePerUnit !== undefined) updateData.pricePerUnit = pricePerUnit;
-      if (materialId !== undefined) updateData.materialId = materialId;
+      if (pricePerM2 !== undefined) updateData.pricePerM2 = parsedPricePerM2;
+      if (pricePerUnit !== undefined) updateData.pricePerUnit = parsedPricePerUnit;
+      if (materialId !== undefined) {
+        updateData.defaultMaterial = materialId
+          ? { connect: { id: materialId } }
+          : { disconnect: true };
+      }
     }
-    if (printMethodId !== undefined) updateData.printMethodId = printMethodId;
-    if (categoryId !== undefined) updateData.categoryId = categoryId;
+    if (printMethodId !== undefined) {
+      updateData.defaultPrintMethod = printMethodId
+        ? { connect: { id: printMethodId } }
+        : { disconnect: true };
+    }
+    if (categoryId !== undefined) {
+      updateData.category = { connect: { id: categoryId } };
+    }
     if (active !== undefined) updateData.active = active;
     updateData.isOutsourced = isOutsourced;
 

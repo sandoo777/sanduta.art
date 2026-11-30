@@ -1,12 +1,14 @@
 'use client';
 
 import React from 'react';
+import { useRouter } from 'next/navigation';
 import { ShoppingCart } from 'lucide-react';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { CartItem } from './CartItem';
 import { useCartStore } from '@/modules/cart/cartStore';
 
 export default function CartList() {
+  const router = useRouter();
   const { items, removeItem, duplicateItem, updateItem } = useCartStore();
 
   const handleRemove = (itemId: string) => {
@@ -30,8 +32,8 @@ export default function CartList() {
         title="Coșul tău este gol"
         description="Începe configurarea unui produs pentru a-l adăuga în coș."
         action={{
-          label: "Explorează produsele",
-          href: "/produse"
+          label: 'Explorează produsele',
+          onClick: () => router.push('/produse'),
         }}
       />
     );

@@ -17,6 +17,10 @@ interface CartItemProps {
 }
 
 export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: CartItemProps) {
+  const dimensions = item.specifications?.dimensions;
+  const material = item.specifications?.material;
+  const quantity = item.specifications?.quantity ?? 1;
+
   const formatPrice = (price: number) => {
     return new Intl.NumberFormat('ro-RO', {
       style: 'currency',
@@ -62,7 +66,7 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
             <div className="text-right">
               <div className="text-sm text-gray-500">Preț per bucată</div>
               <div className="text-xl font-bold text-gray-900">
-                {formatPrice(item.totalPrice / item.specifications.quantity)}
+                {formatPrice(item.totalPrice / Math.max(quantity, 1))}
               </div>
             </div>
           </div>
@@ -76,8 +80,14 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
               <div>
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Dimensiuni</div>
                 <div className="text-sm font-medium text-gray-900">
-                  {item.specifications.dimensions.width} × {item.specifications.dimensions.height}
-                  {item.specifications.dimensions.depth && ` × ${item.specifications.dimensions.depth}`} cm
+                  {dimensions ? (
+                    <>
+                      {dimensions.width ?? '—'} × {dimensions.height ?? '—'}
+                      {dimensions.depth ? ` × ${dimensions.depth}` : ''} {dimensions.unit ?? 'cm'}
+                    </>
+                  ) : (
+                    'Nespecificat'
+                  )}
                 </div>
               </div>
             </div>
@@ -88,7 +98,9 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
               </svg>
               <div>
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Material</div>
-                <div className="text-sm font-medium text-gray-900">{item.specifications.material.name}</div>
+                <div className="text-sm font-medium text-gray-900">
+                  {material?.name ?? 'Nespecificat'}
+                </div>
               </div>
             </div>
 
@@ -112,7 +124,7 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
               </svg>
               <div>
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Timp producție</div>
-                <div className="text-sm font-medium text-gray-900">{item.specifications.productionTime}</div>
+                <div className="text-sm font-medium text-gray-900">{item.specifications.productionTime ?? '—'}</div>
               </div>
             </div>
 
@@ -123,7 +135,7 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
               <div>
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Cantitate</div>
                 <QuantitySelector
-                  value={item.specifications.quantity}
+                  value={quantity}
                   min={1}
                   max={999}
                   onChange={(qty) => onQuantityChange?.(item.id, qty)}
@@ -156,11 +168,15 @@ export function CartItem({ item, onRemove, onDuplicate, onQuantityChange }: Cart
                 projectId={item.fileUrl} // TODO: Use actual projectId field
                 previewImage={item.previewUrl || '/placeholder-preview.png'}
                 productSlug={item.productSlug}
-                dimensions={{
-                  width: item.specifications.dimensions.width,
-                  height: item.specifications.dimensions.height,
-                  unit: 'cm',
-                }}
+                dimensions={
+                  dimensions
+                    ? {
+                        width: dimensions.width ?? 0,
+                        height: dimensions.height ?? 0,
+                        unit: dimensions.unit ?? 'cm',
+                      }
+                    : undefined
+                }
               />
             </div>
           )}

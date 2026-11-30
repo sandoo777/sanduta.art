@@ -20,11 +20,19 @@ async function main() {
   }
 
   // Group materials by type for easier selection
-  const paperMaterials = materials.filter(m => m.type && m.type.includes('Hârtie')).map(m => m.id);
-  const cardboardMaterials = materials.filter(m => m.type && m.type.includes('Carton')).map(m => m.id);
-  const pvcMaterials = materials.filter(m => m.type && m.type.includes('PVC')).map(m => m.id);
-  const vinylMaterials = materials.filter(m => m.type && m.type.includes('Vinil')).map(m => m.id);
-  const allMaterialIds = materials.map(m => m.id);
+  const paperMaterials = materials
+    .filter((m) => m.name.toLowerCase().includes('hartie') || m.name.toLowerCase().includes('paper'))
+    .map((m) => m.id);
+  const cardboardMaterials = materials
+    .filter((m) => m.name.toLowerCase().includes('carton') || m.name.toLowerCase().includes('cardboard'))
+    .map((m) => m.id);
+  const pvcMaterials = materials
+    .filter((m) => m.name.toLowerCase().includes('pvc') || m.name.toLowerCase().includes('vinyl'))
+    .map((m) => m.id);
+  const vinylMaterials = materials
+    .filter((m) => m.name.toLowerCase().includes('vinil') || m.name.toLowerCase().includes('vinyl'))
+    .map((m) => m.id);
+  const allMaterialIds = materials.map((m) => m.id);
 
   // Group print methods
   const digitalMethods = printMethods.filter(m => m.type === 'Digital').map(m => m.id);

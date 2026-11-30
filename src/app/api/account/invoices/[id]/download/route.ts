@@ -19,13 +19,13 @@ type InvoiceOrder = Prisma.OrderGetPayload<{
 
 export async function GET(
   _req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireAuth();
     if (error) return error;
 
-    const { id } = params;
+    const { id } = await params;
 
     // Find order and verify ownership
     const order = await prisma.order.findFirst({
@@ -58,14 +58,17 @@ export async function GET(
 function generateInvoicePDF(order: InvoiceOrder): string {
   // Placeholder - implement actual PDF generation
   // Use libraries like pdfkit, puppeteer, or similar
-  const pdfText = `
+  const customerName = order.user?.name ?? 'Client';
+  const customerEmail = order.user?.email ?? 'N/A';
+
+  return `
     FACTURĂ
     
     Număr: INV-${order.id.slice(-8).toUpperCase()}
     Dată: ${order.createdAt.toLocaleDateString('ro-RO')}
     
-    Client: ${order.user.name}
-    Email: ${order.user.email}
+    Client: ${customerName}
+    Email: ${customerEmail}
     
     Comandă: ${order.id}
     Total: ${Number(order.totalPrice)} RON
@@ -75,6 +78,4 @@ function generateInvoicePDF(order: InvoiceOrder): string {
       `- ${item.product.name} x${item.quantity} = ${Number(item.lineTotal)} RON`
     ).join('\n')}
   `;
-  
-  return pdfText;
 }

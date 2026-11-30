@@ -2,6 +2,7 @@ import { PaymentStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { paynetClient } from '@/lib/paynet';
 import { logger } from '@/lib/logger';
+import { applyOrderStatusTransition } from '@/lib/order-status-transitions';
 
 export interface ReconcileSummary {
   scanned: number;
@@ -92,15 +93,15 @@ export async function reconcilePayments(options: ReconcileOptions = {}): Promise
         continue;
       }
 
-      await prisma.$transaction([
-        prisma.order.update({
-          where: { id: order.id },
-          data: {
-            paymentStatus,
-            status: toOrderStatus(paymentStatus),
-          },
-        }),
-        prisma.orderTimeline.create({
+      await prisma.$transaction(async (tx) => {
+        await applyOrderStatusTransition({
+          orderId: order.id,
+          nextStatus: toOrderStatus(paymentStatus),
+          paymentStatus,
+          tx,
+        });
+
+        await tx.orderTimeline.create({
           data: {
             orderId: order.id,
             eventType: 'payment_reconciled',
@@ -111,8 +112,8 @@ export async function reconcilePayments(options: ReconcileOptions = {}): Promise
               source: 'reconcile_job',
             } as Prisma.InputJsonValue,
           },
-        }),
-      ]);
+        });
+      });
 
       summary.updated += 1;
     } catch (error) {

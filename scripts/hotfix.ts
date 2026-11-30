@@ -83,7 +83,7 @@ async function retry<T>(
   for (let i = 0; i < retries; i++) {
     try {
       return await fn();
-    } catch (_error) {
+    } catch (error) {
       if (i === retries - 1) throw error;
       log(`Retry ${i + 1}/${retries} after ${delay}ms...`, 'warn');
       await sleep(delay);
@@ -175,7 +175,7 @@ async function step3_BuildAndTest() {
   try {
     await execAsync('npm run smoke-tests', { timeout: 30000 });
     log('Smoke tests passed', 'success');
-  } catch (_error) {
+  } catch (error) {
     log('Smoke tests failed - continuing anyway (hotfix mode)', 'warn');
   }
 }
@@ -225,7 +225,7 @@ async function step6_DeployToProduction() {
   try {
     await execAsync('npx prisma migrate deploy');
     log('Database migrations applied', 'success');
-  } catch (_error) {
+  } catch (error) {
     log('No migrations to apply', 'info');
   }
   
@@ -288,7 +288,7 @@ async function step8_NotifyTeam(commitHash: string, message: string) {
     });
     
     log('Team notified via Slack', 'success');
-  } catch (_error) {
+  } catch (error) {
     log('Failed to send Slack notification', 'warn');
   }
 }
@@ -317,7 +317,7 @@ async function rollback(targetCommit: string) {
     
     // Notify team
     await step8_NotifyTeam('ROLLBACK', `Rolled back commit ${targetCommit.substring(0, 8)}`);
-  } catch (_error) {
+  } catch (error) {
     log(`❌ ROLLBACK FAILED: ${error}`, 'error');
     log('🚨 MANUAL INTERVENTION REQUIRED', 'error');
     throw error;
@@ -423,7 +423,7 @@ async function executeHotfix(commitMessage: string): Promise<HotfixReport> {
     };
     
     return report;
-  } catch (_error) {
+  } catch (error) {
     const errorMsg = String(error);
     
     log(`\n❌ HOTFIX FAILED: ${errorMsg}`, 'error');
@@ -494,7 +494,7 @@ async function main() {
     console.log('\n📊 Monitor the platform closely for the next 30 minutes\n');
     
     process.exit(0);
-  } catch (_error) {
+  } catch (error) {
     console.error('\n❌ Hotfix deployment failed\n');
     process.exit(1);
   }

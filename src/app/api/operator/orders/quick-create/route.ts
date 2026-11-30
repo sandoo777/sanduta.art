@@ -1,14 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { OrderChannel, OrderSource } from '@prisma/client';
+import { OrderChannel, OrderSource, Prisma, UserRole } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import {
+  buildOfflineIdempotencyMarker,
+  buildOfflineOrderPayloadSignature,
   OfflineOrderLineInput,
   buildOfflineOrderLineDescription,
   calculateLineTotal,
+  normalizeOfflineIdempotencyKey,
   normalizeOfflineChannel,
+  parseOfflineIdempotencyMarker,
   validateOfflineOrderLine,
 } from '@/modules/orders/offlineQuickOrder';
+
+type QuickCreateUser = {
+  id: string;
+  email: string;
+  role: UserRole;
+};
+
+function canReplayOrder(existingAssignedToUserId: string | null, user: QuickCreateUser): boolean {
+  if (existingAssignedToUserId === user.id) {
+    return true;
+  }
+
+  if (user.role === 'ADMIN' || user.role === 'MANAGER') {
+    return true;
+  }
+
+  return false;
+}
 
 export async function POST(request: NextRequest) {
   const { user, error } = await requireRole(['OPERATOR', 'ADMIN', 'MANAGER']);
@@ -23,6 +45,7 @@ export async function POST(request: NextRequest) {
     const lines = Array.isArray(body?.items) ? (body.items as OfflineOrderLineInput[]) : [];
     const dueDate = typeof body?.dueDate === 'string' && body.dueDate.trim() ? new Date(body.dueDate) : null;
     const productionNotes = typeof body?.productionNotes === 'string' ? body.productionNotes.trim() : '';
+    const requestIdempotencyKey = normalizeOfflineIdempotencyKey(request.headers.get('x-idempotency-key'));
 
     if (!customerId) {
       return NextResponse.json({ error: 'Customer is required.' }, { status: 400 });
@@ -47,6 +70,16 @@ export async function POST(request: NextRequest) {
     if (lineErrors.length > 0) {
       return NextResponse.json({ error: 'Invalid order lines.', details: lineErrors }, { status: 400 });
     }
+
+    const payloadSignature = requestIdempotencyKey
+      ? buildOfflineOrderPayloadSignature({
+          customerId,
+          channel,
+          dueDate: typeof body?.dueDate === 'string' ? body.dueDate : '',
+          productionNotes,
+          items: lines,
+        })
+      : null;
 
     const customer = await prisma.customer.findUnique({
       where: { id: customerId },
@@ -126,65 +159,173 @@ export async function POST(request: NextRequest) {
     const internalNotes = [
       productionNotes ? `Obs productie: ${productionNotes}` : null,
       `Creat rapid de operator: ${user.email}`,
+      requestIdempotencyKey && payloadSignature
+        ? buildOfflineIdempotencyMarker(requestIdempotencyKey, payloadSignature)
+        : null,
     ].filter(Boolean).join(' | ');
 
-    const orderNumber = `OFF-${Date.now()}`;
-    const createdOrder = await prisma.order.create({
-      data: {
-        orderNumber,
-        customerId: customer.id,
-        customerName: customer.name,
-        customerEmail: customer.email,
-        customerPhone: customer.phone || undefined,
-        source: OrderSource.OFFLINE,
-        channel: channel as OrderChannel,
-        status: 'PENDING',
-        paymentStatus: 'PENDING',
-        currency: 'MDL',
-        totalPrice: Number(totalPrice.toFixed(2)),
-        dueDate: dueDate && !Number.isNaN(dueDate.getTime()) ? dueDate : undefined,
-        internalNotes: internalNotes || undefined,
-        assignedToUserId: user.id,
-        orderItems: {
-          create: itemData,
-        },
-      },
-      include: {
-        customer: {
-          select: {
-            id: true,
-            name: true,
+    const result = await prisma.$transaction(async (tx) => {
+      if (requestIdempotencyKey && payloadSignature) {
+        await tx.$executeRaw`
+          SELECT pg_advisory_xact_lock(hashtext(${`offline-quick-order:${requestIdempotencyKey}`}))
+        `;
+
+        const existingOrder = await tx.order.findFirst({
+          where: {
+            source: OrderSource.OFFLINE,
+            internalNotes: {
+              contains: `[offline-idempotency key=${requestIdempotencyKey};`,
+            },
           },
-        },
-        orderItems: {
-          select: {
-            id: true,
-            quantity: true,
-            unitPrice: true,
-            lineTotal: true,
-            customDescription: true,
-            product: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            customer: {
               select: {
                 id: true,
                 name: true,
               },
             },
+            orderItems: {
+              select: {
+                id: true,
+                quantity: true,
+                unitPrice: true,
+                lineTotal: true,
+                customDescription: true,
+                product: {
+                  select: {
+                    id: true,
+                    name: true,
+                  },
+                },
+              },
+            },
           },
+        });
+
+        if (existingOrder) {
+          if (!canReplayOrder(existingOrder.assignedToUserId ?? null, user as QuickCreateUser)) {
+            return {
+              status: 403,
+              payload: {
+                error: 'Idempotency key was already used by a different user.',
+                code: 'IDEMPOTENCY_KEY_FORBIDDEN',
+              },
+            };
+          }
+
+          const existingMarker = parseOfflineIdempotencyMarker(existingOrder.internalNotes);
+          if (existingMarker && existingMarker.payloadSignature !== payloadSignature) {
+            return {
+              status: 409,
+              payload: {
+                error: 'The idempotency key was reused with a different payload.',
+                code: 'IDEMPOTENCY_PAYLOAD_MISMATCH',
+              },
+            };
+          }
+
+          return {
+            status: 200,
+            payload: {
+              replayed: true,
+              orderId: existingOrder.id,
+              orderNumber: existingOrder.orderNumber,
+              totalPrice: Number(existingOrder.totalPrice),
+              status: existingOrder.status,
+              order: existingOrder,
+            },
+          };
+        }
+      }
+
+      let createdOrder: Awaited<ReturnType<typeof tx.order.create>> | null = null;
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const orderNumber = `OFF-${Date.now()}`;
+
+        try {
+          createdOrder = await tx.order.create({
+            data: {
+              orderNumber,
+              customerId: customer.id,
+              customerName: customer.name,
+              customerEmail: customer.email,
+              customerPhone: customer.phone || undefined,
+              source: OrderSource.OFFLINE,
+              channel: channel as OrderChannel,
+              status: 'PENDING',
+              paymentStatus: 'PENDING',
+              currency: 'MDL',
+              totalPrice: Number(totalPrice.toFixed(2)),
+              dueDate: dueDate && !Number.isNaN(dueDate.getTime()) ? dueDate : undefined,
+              internalNotes: internalNotes || undefined,
+              assignedToUserId: user.id,
+              orderItems: {
+                create: itemData,
+              },
+            },
+            include: {
+              customer: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+              orderItems: {
+                select: {
+                  id: true,
+                  quantity: true,
+                  unitPrice: true,
+                  lineTotal: true,
+                  customDescription: true,
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                    },
+                  },
+                },
+              },
+            },
+          });
+          break;
+        } catch (createError) {
+          if (
+            createError instanceof Prisma.PrismaClientKnownRequestError &&
+            createError.code === 'P2002' &&
+            attempt < 4
+          ) {
+            continue;
+          }
+
+          throw createError;
+        }
+      }
+
+      if (!createdOrder) {
+        throw new Error('Failed to generate a unique offline order number.');
+      }
+
+      return {
+        status: 201,
+        payload: {
+          replayed: false,
+          orderId: createdOrder.id,
+          orderNumber: createdOrder.orderNumber,
+          totalPrice: Number(createdOrder.totalPrice),
+          status: createdOrder.status,
+          order: createdOrder,
         },
-      },
+      };
     });
 
-    return NextResponse.json(
-      {
-        orderId: createdOrder.id,
-        orderNumber: createdOrder.orderNumber,
-        totalPrice: Number(createdOrder.totalPrice),
-        status: createdOrder.status,
-        order: createdOrder,
-      },
-      { status: 201 }
-    );
+    return NextResponse.json(result.payload, { status: result.status });
   } catch (err) {
+    if (err instanceof Error && err.message.includes('Idempotency key')) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+
     console.error('Operator quick order create failed', err);
     return NextResponse.json({ error: 'Failed to create order.' }, { status: 500 });
   }

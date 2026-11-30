@@ -157,7 +157,7 @@ export async function getMaterialCategoryBreadcrumb(material: Material): Promise
     
     const breadcrumb: string[] = await response.json();
     return breadcrumb.join(' / ');
-  } catch (_error) {
+  } catch (error) {
     return getMaterialCategoryLabel(material);
   }
 }

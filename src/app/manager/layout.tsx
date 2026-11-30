@@ -9,7 +9,7 @@ interface ManagerLayoutProps {
   children: ReactNode;
 }
 
-export function ManagerLayout({ children }: ManagerLayoutProps) {
+function ManagerLayout({ children }: ManagerLayoutProps) {
   const { data: session, status } = useSession();
 
   // Show loading state

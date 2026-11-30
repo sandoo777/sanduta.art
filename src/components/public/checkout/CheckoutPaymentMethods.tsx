@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { CreditCard } from 'lucide-react';
 import type { PaymentMethod } from '@/modules/checkout/useCheckout';
 

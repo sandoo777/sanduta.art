@@ -8,7 +8,7 @@ import type { ThemeConfig } from '@/types/theme';
  * GET /api/admin/theme
  * Obține tema curentă (published sau draft)
  */
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
@@ -19,7 +19,7 @@ export async function GET(_req: NextRequest) {
     logger.info('API:Theme', 'Fetching theme', { version, userId: user.id });
 
     // Caută tema în baza de date
-    const theme = await prisma.setting.findFirst({
+    const theme = await prisma.systemSetting.findFirst({
       where: {
         key: version === 'draft' ? 'theme_draft' : 'theme_published',
       },
@@ -32,7 +32,7 @@ export async function GET(_req: NextRequest) {
       );
     }
 
-    const themeConfig = theme.value as ThemeConfig;
+    const themeConfig = JSON.parse(theme.value) as ThemeConfig;
 
     return NextResponse.json({
       theme: themeConfig,
@@ -49,7 +49,7 @@ export async function GET(_req: NextRequest) {
  * POST /api/admin/theme
  * Salvează tema ca draft
  */
-export async function POST(_req: NextRequest) {
+export async function POST(req: NextRequest) {
   try {
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
@@ -68,17 +68,16 @@ export async function POST(_req: NextRequest) {
     });
 
     // Salvează ca draft
-    const saved = await prisma.setting.upsert({
+    const saved = await prisma.systemSetting.upsert({
       where: {
         key: 'theme_draft',
       },
       create: {
         key: 'theme_draft',
-        value: JSON.parse(JSON.stringify(theme)),
+        value: JSON.stringify(theme),
       },
       update: {
-        value: JSON.parse(JSON.stringify(theme)),
-        updatedAt: new Date(),
+        value: JSON.stringify(theme),
       },
     });
 
@@ -89,7 +88,7 @@ export async function POST(_req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      theme: saved.value as ThemeConfig,
+      theme,
       version: 'draft',
       updatedAt: saved.updatedAt,
     });
@@ -111,7 +110,7 @@ export async function PUT(_req: NextRequest) {
     logger.info('API:Theme', 'Publishing theme', { userId: user.id });
 
     // Obține draft-ul
-    const draft = await prisma.setting.findFirst({
+    const draft = await prisma.systemSetting.findFirst({
       where: { key: 'theme_draft' },
     });
 
@@ -120,12 +119,12 @@ export async function PUT(_req: NextRequest) {
     }
 
     // Creează backup al temei publicate curente
-    const currentPublished = await prisma.setting.findFirst({
+    const currentPublished = await prisma.systemSetting.findFirst({
       where: { key: 'theme_published' },
     });
 
     if (currentPublished) {
-      await prisma.setting.create({
+      await prisma.systemSetting.create({
         data: {
           key: `theme_backup_${Date.now()}`,
           value: currentPublished.value,
@@ -134,7 +133,7 @@ export async function PUT(_req: NextRequest) {
     }
 
     // Publică draft-ul
-    const published = await prisma.setting.upsert({
+    const published = await prisma.systemSetting.upsert({
       where: {
         key: 'theme_published',
       },
@@ -144,7 +143,6 @@ export async function PUT(_req: NextRequest) {
       },
       update: {
         value: draft.value,
-        updatedAt: new Date(),
       },
     });
 
@@ -155,7 +153,7 @@ export async function PUT(_req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      theme: published.value as ThemeConfig,
+      theme: JSON.parse(published.value) as ThemeConfig,
       version: 'published',
       updatedAt: published.updatedAt,
     });
@@ -177,7 +175,7 @@ export async function DELETE(_req: NextRequest) {
     logger.info('API:Theme', 'Resetting theme', { userId: user.id });
 
     // Șterge draft și published
-    await prisma.setting.deleteMany({
+    await prisma.systemSetting.deleteMany({
       where: {
         key: {
           in: ['theme_draft', 'theme_published'],

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Table } from '@/components/ui/Table';
+import type { Column } from '@/components/ui/Table.types';
 
 // Tipul de date pentru exemplu
 interface User {

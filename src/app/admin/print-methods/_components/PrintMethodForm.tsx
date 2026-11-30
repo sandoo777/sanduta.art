@@ -1,31 +1,114 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useForm } from "react-hook-form";
+import { useCallback, useEffect, useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import type { PrintMethodWithRelations, CreatePrintMethodInput } from "@/modules/print-methods/types";
 import { PRINT_METHOD_TYPES } from "@/modules/print-methods/types";
-import { useMaterials } from "@/modules/materials/useMaterials";
 import { useMachines } from "@/modules/machines/useMachines";
-import type { Material } from "@/modules/materials/types";
-import { normalizeEquipmentType, type Machine } from "@/modules/machines/types";
-import { Form } from "@/components/ui/form";
+import type { Machine } from "@/modules/machines/types";
+import { MACHINE_TYPES, normalizeEquipmentType } from "@/modules/machines/types";
+import { Form } from "@/components/ui/Form";
 import { FormField } from "@/components/ui/FormField";
 import { FormLabel } from "@/components/ui/FormLabel";
 import { FormMessage } from "@/components/ui/FormMessage";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { Badge } from "@/components/ui/Badge";
-import { Package, Cpu, Info } from "lucide-react";
-import { ConsumablesManager } from "./ConsumablesManager";
+
+const PRESET_PRINT_METHOD_VALUES = PRINT_METHOD_TYPES.map((item) => item.value);
+
+function normalizeMethodGroup(value?: string | null): 'DIGITAL' | 'LARGE_FORMAT' | 'HOURLY' {
+  const normalized = String(value || '').trim().toUpperCase().replace(/[-\s]+/g, '_');
+
+  if (['DIGITAL', 'DIGITAL_COLOR', 'DIGITAL_MONO', 'OFFSET', 'OFFSET_PRESS'].includes(normalized)) {
+    return 'DIGITAL';
+  }
+
+  if (['LARGE_FORMAT', 'UV', 'DTF', 'SUBLIMATION', 'INKJET', 'LATEX', 'SERIGRAFIE'].includes(normalized)) {
+    return 'LARGE_FORMAT';
+  }
+
+  return 'HOURLY';
+}
+
+function getCanonicalEquipmentType(value?: string | null): string | null {
+  if (!value) return null;
+
+  const canonical = normalizeEquipmentType(value);
+  const isKnownType = MACHINE_TYPES.some((type) => type.equipmentType === canonical || type.value === value || type.label === value);
+
+  return isKnownType ? canonical : null;
+}
+
+function getDigitalSpeedCostRows(machine: Machine): Array<{ label: string; ppm: number; costPerPage: number }> {
+  const digitalMachine = machine as Machine & {
+    purchaseCostMdl?: number | null;
+    expectedLifetimePages?: number | null;
+    maintenanceComponents?: Array<{ cost?: number | null; expectedLifetimePages?: number | null }>;
+    tonerConsumables?: Array<{ cost?: number | null; yieldPages?: number | null }>;
+    powerConsumptionKw?: number | null;
+    electricityCostPerKwh?: number | null;
+    speedProfiles?: Array<{ minWeight?: number | null; maxWeight?: number | null; speedPpm?: number | null }>;
+  };
+
+  const purchaseCost = Number(digitalMachine.purchaseCostMdl ?? 0);
+  const lifetimePages = Math.max(Number(digitalMachine.expectedLifetimePages ?? 0), 1);
+  const equipmentAmortization = purchaseCost > 0 ? purchaseCost / lifetimePages : 0;
+
+  const maintenanceCost = (digitalMachine.maintenanceComponents ?? []).reduce((sum, item) => {
+    const componentCost = Number(item?.cost ?? 0);
+    const componentLifetime = Math.max(Number(item?.expectedLifetimePages ?? 0), 1);
+    return sum + (componentCost > 0 ? componentCost / componentLifetime : 0);
+  }, 0);
+
+  const tonerCost = (digitalMachine.tonerConsumables ?? []).reduce((sum, item) => {
+    const consumableCost = Number(item?.cost ?? 0);
+    const yieldPages = Math.max(Number(item?.yieldPages ?? 0), 1);
+    return sum + (consumableCost > 0 ? consumableCost / yieldPages : 0);
+  }, 0);
+
+  const clickCost = Math.max(Number(machine.costClickColor ?? 0), Number(machine.costClickBW ?? 0)) + Number(machine.servicePerClick ?? 0);
+  const powerConsumption = Number(digitalMachine.powerConsumptionKw ?? machine.energyConsumptionKw ?? 0);
+  const electricityCostPerKwh = Number(digitalMachine.electricityCostPerKwh ?? 2.4);
+  const operatorCostPerHour = Number(machine.operatorCostPerHour ?? 20);
+  const fixedCostPerPage = equipmentAmortization + maintenanceCost + tonerCost + clickCost;
+
+  const profileRows = (digitalMachine.speedProfiles ?? [])
+    .filter((profile) => Number(profile?.speedPpm ?? 0) > 0)
+    .map((profile) => {
+      const ppm = Number(profile?.speedPpm ?? 0);
+      const pagesPerHour = ppm * 60;
+      const timeDrivenCost = pagesPerHour > 0 ? ((operatorCostPerHour + (powerConsumption * electricityCostPerKwh)) / pagesPerHour) : 0;
+      const minWeight = Number(profile?.minWeight ?? 0);
+      const maxWeight = Number(profile?.maxWeight ?? 0);
+
+      return {
+        label: `${minWeight}-${maxWeight} g/m²`,
+        ppm,
+        costPerPage: fixedCostPerPage + timeDrivenCost,
+      };
+    });
+
+  if (profileRows.length > 0) return profileRows;
+
+  const fallbackPpm = Math.max(Number(machine.speedPpm ?? 0), 0);
+  const fallbackPagesPerHour = fallbackPpm > 0 ? fallbackPpm * 60 : 0;
+  const fallbackTimeDriven = fallbackPagesPerHour > 0 ? ((operatorCostPerHour + (powerConsumption * electricityCostPerKwh)) / fallbackPagesPerHour) : 0;
+
+  return [{
+    label: 'Profil implicit',
+    ppm: fallbackPpm,
+    costPerPage: fixedCostPerPage + fallbackTimeDriven,
+  }];
+}
 
 // Validation schema
 const printMethodFormSchema = z.object({
   type: z.string().min(1, "Tipul este obligatoriu"),
-  methodMode: z.enum(['INHOUSE', 'OUTSOURCE', 'MIXED']).default('INHOUSE'),
-  isOutsourced: z.boolean().default(false),
+  methodMode: z.enum(['INHOUSE', 'OUTSOURCE', 'MIXED']),
+  isOutsourced: z.boolean(),
   baseCost: z.number().min(0, "Costul de bază trebuie să fie pozitiv").optional().nullable(),
   costPerM2: z.number().min(0, "Costul per m² trebuie să fie pozitiv").optional().nullable(),
   costPerSheet: z.number().min(0, "Costul per coală trebuie să fie pozitiv").optional().nullable(),
@@ -38,20 +121,19 @@ const printMethodFormSchema = z.object({
   maxWidth: z.number().int().min(0, "Lățimea trebuie să fie pozitivă").optional().nullable(),
   maxHeight: z.number().int().min(0, "Înălțimea trebuie să fie pozitivă").optional().nullable(),
   description: z.string().optional().nullable(),
-  active: z.boolean().default(true),
-  compatibleMaterialIds: z.array(z.string()).default([]),
-  compatibleEquipmentIds: z.array(z.string()).default([]),
+  active: z.boolean(),
+  compatibleMaterialIds: z.array(z.string()),
+  compatibleEquipmentIds: z.array(z.string()),
 });
 
-type PrintMethodFormData = z.infer<typeof printMethodFormSchema>;
+type PrintMethodFormData = z.output<typeof printMethodFormSchema>;
 
 interface PrintMethodFormProps {
   printMethod?: PrintMethodWithRelations | null;
   onClose: () => void;
   onSave: (data: CreatePrintMethodInput) => Promise<void>;
+  typeOptions?: Array<{ value: string; label: string; icon?: string }>;
 }
-
-type TabType = 'general' | 'compatibilities' | 'consumables';
 
 export function deriveCompatibleMaterialIds(
   machines: Array<{ id: string; compatibleMaterialIds?: string[] | null }>,
@@ -66,14 +148,15 @@ export function deriveCompatibleMaterialIds(
   );
 }
 
-export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFormProps) {
-  const { getMaterials } = useMaterials();
+export function PrintMethodForm({ printMethod, onClose, onSave, typeOptions }: PrintMethodFormProps) {
   const { getMachines } = useMachines();
-  const [materials, setMaterials] = useState<Material[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
   const [partners, setPartners] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedPartnerId, setSelectedPartnerId] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<TabType>('general');
+  const [isMachinePickerOpen, setIsMachinePickerOpen] = useState(false);
+  const [activeMachineId, setActiveMachineId] = useState<string | null>(null);
+  const resolvedTypeOptions = typeOptions && typeOptions.length > 0 ? typeOptions : [...PRINT_METHOD_TYPES];
+  const printMethodId = printMethod?.id ?? null;
 
   const form = useForm<PrintMethodFormData>({
     resolver: zodResolver(printMethodFormSchema),
@@ -94,31 +177,64 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
       maxHeight: printMethod?.maxHeight ?? null,
       description: printMethod?.description || "",
       active: printMethod?.active ?? true,
-      compatibleMaterialIds: printMethod?.compatibleMaterials?.map(m => m.id) || [],
-      compatibleEquipmentIds: printMethod?.compatibleEquipment?.map(e => e.id) || [],
+      compatibleMaterialIds: printMethod?.compatibleMaterials?.map((material) => material.id) || [],
+      compatibleEquipmentIds: printMethod?.compatibleEquipment?.map((machine) => machine.id) || [],
     },
   });
 
   const { formState: { isSubmitting } } = form;
-  const methodMode = form.watch("methodMode");
-  const selectedPrintMethodType = form.watch("type") || "Digital Color";
+  const methodMode = useWatch({ control: form.control, name: "methodMode" });
+  const selectedPrintMethodType = useWatch({ control: form.control, name: "type" }) || "Digital Color";
+  const selectedEquipmentIds = useWatch({
+    control: form.control,
+    name: "compatibleEquipmentIds",
+    defaultValue: [] as string[],
+  });
+  const selectedMachineIds = useWatch({
+    control: form.control,
+    name: "compatibleEquipmentIds",
+    defaultValue: [] as string[],
+  });
+  const isPresetTypeSelected = PRESET_PRINT_METHOD_VALUES.includes(selectedPrintMethodType as (typeof PRESET_PRINT_METHOD_VALUES)[number]);
   const isOutsourced = methodMode === 'OUTSOURCE';
   const isMixed = methodMode === 'MIXED';
-  const selectedEquipmentIds = form.watch("compatibleEquipmentIds") || [];
 
   const compatibleMachines = machines.filter((machine) => {
-    const machineType = normalizeEquipmentType(machine.equipmentType ?? machine.type);
-    return machineType === normalizeEquipmentType(selectedPrintMethodType);
+    if (!isPresetTypeSelected) return true;
+
+    const selectedType = getCanonicalEquipmentType(selectedPrintMethodType);
+    if (!selectedType) return true;
+
+    const machineType = getCanonicalEquipmentType(machine.equipmentType ?? machine.type);
+    return machineType === selectedType;
   });
+  const selectedMachines = compatibleMachines.filter((machine) => selectedMachineIds.includes(machine.id));
+  const visibleMachines = selectedMachines.length > 0 ? selectedMachines : compatibleMachines;
+  const activeMachine = selectedMachines.find((machine) => machine.id === activeMachineId) ?? null;
 
   useEffect(() => {
-    loadMaterials();
-    loadMachines();
-    void loadPartners();
-  }, []);
+    const loadData = async () => {
+      const machineData = await getMachines();
+      setMachines(machineData.filter((machine) => machine.active));
 
-  // Reset form when printMethod changes (for switching between create/edit or between different methods)
-  useEffect(() => {
+      try {
+        const response = await fetch('/api/suppliers');
+        if (!response.ok) {
+          setPartners([]);
+          return;
+        }
+        const data = await response.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        setPartners(items.filter((item: { id?: string; name?: string }) => item && item.id && item.name));
+      } catch {
+        setPartners([]);
+      }
+    };
+
+    void loadData();
+  }, [getMachines]);
+
+  const resetFormValues = useCallback(() => {
     form.reset({
       type: printMethod?.type || "Digital Color",
       methodMode: printMethod?.isOutsourced ? 'OUTSOURCE' : 'INHOUSE',
@@ -136,28 +252,29 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
       maxHeight: printMethod?.maxHeight ?? null,
       description: printMethod?.description || "",
       active: printMethod?.active ?? true,
-      compatibleMaterialIds: printMethod?.compatibleMaterials?.map(m => m.id) || [],
-      compatibleEquipmentIds: printMethod?.compatibleEquipment?.map(e => e.id) || [],
+      compatibleMaterialIds: printMethod?.compatibleMaterials?.map((material) => material.id) || [],
+      compatibleEquipmentIds: printMethod?.compatibleEquipment?.map((machine) => machine.id) || [],
     });
-  }, [printMethod]);
+  }, [form, printMethod]);
+
+  // Reset form when printMethod changes (for switching between create/edit or between different methods)
+  useEffect(() => {
+    resetFormValues();
+  }, [resetFormValues]);
 
   useEffect(() => {
     if (isOutsourced) {
       form.setValue("compatibleMaterialIds", []);
       form.setValue("compatibleEquipmentIds", []);
-
-      if (activeTab === 'compatibilities' || activeTab === 'consumables') {
-        setActiveTab('general');
-      }
     }
-  }, [isOutsourced, activeTab, form]);
+  }, [isOutsourced, form]);
 
   useEffect(() => {
     if (!machines.length) {
       return;
     }
 
-    const validEquipmentIds = (form.getValues("compatibleEquipmentIds") || []).filter((id) =>
+    const validEquipmentIds = (form.getValues("compatibleEquipmentIds") || []).filter((id: string) =>
       compatibleMachines.some((machine) => machine.id === id)
     );
 
@@ -167,44 +284,34 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
 
     const derivedMaterialIds = deriveCompatibleMaterialIds(machines, selectedEquipmentIds);
     const current = form.getValues("compatibleMaterialIds") || [];
-    const isSame = derivedMaterialIds.length === current.length && derivedMaterialIds.every((id) => current.includes(id));
+    const isSame = derivedMaterialIds.length === current.length && derivedMaterialIds.every((id: string) => current.includes(id));
 
     if (!isSame) {
       form.setValue("compatibleMaterialIds", derivedMaterialIds, { shouldDirty: true, shouldTouch: true });
     }
   }, [machines, selectedEquipmentIds, compatibleMachines, form]);
 
-  const loadMaterials = async () => {
-    const data = await getMaterials();
-    setMaterials(data.filter(m => m.active)); // Only active materials
-  };
-
-  const loadMachines = async () => {
-    const data = await getMachines();
-    setMachines(data.filter(m => m.active)); // Only active machines
-  };
-
-  const loadPartners = async () => {
-    try {
-      const response = await fetch('/api/suppliers');
-      if (!response.ok) {
-        setPartners([]);
-        return;
-      }
-      const data = await response.json();
-      const items = Array.isArray(data?.items) ? data.items : [];
-      setPartners(items.filter((item: { id?: string; name?: string }) => item && item.id && item.name));
-    } catch {
-      setPartners([]);
-    }
-  };
-
   const handleFormSubmit = async (data: PrintMethodFormData) => {
-    const { compatibleMaterialIds: _compatibleMaterialIds, methodMode: _methodMode, ...payload } = data;
+    const { compatibleMaterialIds: _compatibleMaterialIds, methodMode: _methodMode } = data;
     const normalizedPayload: CreatePrintMethodInput = {
-      ...payload,
-      isOutsourced: _methodMode === 'OUTSOURCE',
+      type: data.type,
       name: data.type,
+      isOutsourced: _methodMode === 'OUTSOURCE',
+      baseCost: data.baseCost ?? undefined,
+      costPerM2: data.costPerM2 ?? undefined,
+      costPerSheet: data.costPerSheet ?? undefined,
+      costFurnizorPerM2: data.costFurnizorPerM2 ?? undefined,
+      costFurnizorPerUnit: data.costFurnizorPerUnit ?? undefined,
+      termenFurnizor: data.termenFurnizor ?? undefined,
+      markup: data.markup ?? undefined,
+      speed: data.speed ?? undefined,
+      colorMode: data.colorMode ?? undefined,
+      maxWidth: data.maxWidth ?? undefined,
+      maxHeight: data.maxHeight ?? undefined,
+      description: data.description ?? undefined,
+      active: data.active,
+      compatibleEquipmentIds: data.compatibleEquipmentIds ?? [],
+      compatibleMaterialIds: data.compatibleMaterialIds ?? [],
     };
 
     await onSave(normalizedPayload);
@@ -214,39 +321,15 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
   const toggleMachine = (machineId: string) => {
     const currentIds = form.getValues("compatibleEquipmentIds") || [];
     const newIds = currentIds.includes(machineId)
-      ? currentIds.filter((id) => id !== machineId)
+      ? currentIds.filter((id: string) => id !== machineId)
       : [...currentIds, machineId];
     form.setValue("compatibleEquipmentIds", newIds);
   };
 
-  const Tab = ({ id, label, icon: Icon, count }: { id: TabType; label: string; icon?: React.ComponentType<{ className?: string }>; count?: number }) => (
-    <button
-      type="button"
-      onClick={() => setActiveTab(id)}
-      className={`
-        flex items-center gap-2 px-4 py-2.5 font-medium text-sm border-b-2 transition-colors
-        ${activeTab === id
-          ? 'border-blue-600 text-blue-600'
-          : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-        }
-      `}
-    >
-      {Icon && <Icon className="w-4 h-4" />}
-      <span>{label}</span>
-      {count !== undefined && count > 0 && (
-        <span className={`
-          px-1.5 py-0.5 text-xs rounded-full
-          ${activeTab === id ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}
-        `}>
-          {count}
-        </span>
-      )}
-    </button>
-  );
-
   return (
-    <Modal isOpen={true} onClose={onClose} size="md">
-      <div className="bg-white rounded-xl shadow-2xl">
+    <>
+      <Modal isOpen={true} onClose={onClose} size="md">
+        <div className="bg-white rounded-xl shadow-2xl">
         {/* Header */}
         <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between rounded-t-xl">
           <div>
@@ -256,34 +339,11 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-gray-50 px-6 py-3">
-          <Tab id="general" label="General" icon={Info} />
-          {methodMode !== 'OUTSOURCE' && (
-            <Tab 
-              id="compatibilities" 
-              label="Compatibilități"
-              icon={Package}
-              count={form.watch("compatibleEquipmentIds")?.length || 0}
-            />
-          )}
-          {printMethod && methodMode !== 'OUTSOURCE' && (
-            <Tab 
-              id="consumables" 
-              label="Consumabile"
-              icon={Cpu}
-              count={printMethod._count?.consumables || 0}
-            />
-          )}
-        </div>
-
         {/* Form */}
         <Form form={form} onSubmit={handleFormSubmit} className="px-6 py-5 overflow-y-auto max-h-[calc(86vh-140px)]">
-        
-        {/* TAB: General */}
-        {activeTab === 'general' && (
+
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4">
               <FormField
                 name="type"
                 render={({ field }) => (
@@ -293,27 +353,12 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
                       {...field}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     >
-                      {PRINT_METHOD_TYPES.map((type) => (
+                      {resolvedTypeOptions.map((type) => (
                         <option key={type.value} value={type.value}>
-                          {type.icon} {type.label}
+                          {type.icon ? `${type.icon} ` : ''}{type.label}
                         </option>
                       ))}
                     </select>
-                    <FormMessage />
-                  </div>
-                )}
-              />
-
-              <FormField
-                name="colorMode"
-                render={({ field }) => (
-                  <div>
-                    <FormLabel>Mod culoare</FormLabel>
-                    <Input
-                      {...field}
-                      value={field.value || ""}
-                      placeholder="ex: CMYK + White"
-                    />
                     <FormMessage />
                   </div>
                 )}
@@ -381,40 +426,122 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
               </div>
             )}
 
-            {methodMode !== 'OUTSOURCE' && compatibleMachines.length > 0 && (
+            {methodMode !== 'OUTSOURCE' && (
               <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-3">
-                <div className="mb-2 text-sm font-medium text-gray-800">
-                  {methodMode === 'MIXED' ? 'Imprimante / furnizor' : 'Imprimantă internă'}
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <div className="text-sm font-medium text-gray-800">
+                    {methodMode === 'MIXED' ? 'Imprimante interne selectate' : 'Imprimantă internă'}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setIsMachinePickerOpen(true)}
+                    className="whitespace-nowrap"
+                  >
+                    Selectează imprimante
+                  </Button>
                 </div>
-                <div className="space-y-2">
-                  {compatibleMachines.map((machine) => {
-                    const checked = form.watch('compatibleEquipmentIds')?.includes(machine.id);
 
-                    return (
-                      <label
-                        key={machine.id}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm text-gray-700 hover:border-gray-300"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={!!checked}
-                          onChange={() => toggleMachine(machine.id)}
-                          className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                        />
-                        <span>{machine.name}</span>
-                      </label>
-                    );
-                  })}
-                </div>
+                {visibleMachines.length === 0 ? (
+                  <p className="text-sm text-gray-500">Nu ai selectat nicio imprimantă.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {visibleMachines.map((machine) => {
+                      const isSelected = selectedMachineIds.includes(machine.id);
+
+                      return (
+                        <div
+                          key={machine.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setActiveMachineId((current) => (current === machine.id ? null : machine.id))}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              setActiveMachineId((current) => (current === machine.id ? null : machine.id));
+                            }
+                          }}
+                          className={`w-full flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm text-left transition-colors cursor-pointer ${
+                            activeMachineId === machine.id
+                              ? 'border-blue-300 bg-blue-50 text-blue-900'
+                              : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                          }`}
+                        >
+                          <span>{machine.name}</span>
+                          <span className="flex items-center gap-2">
+                            <span className={`text-[10px] font-medium px-2 py-1 rounded-full ${isSelected ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
+                              {isSelected ? 'Selectată' : 'Compatibilă'}
+                            </span>
+                            {isSelected && (
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  toggleMachine(machine.id);
+                                }}
+                                className="text-xs font-medium text-red-600 hover:text-red-700"
+                              >
+                                Elimină
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
+
+                    {activeMachine && (
+                      <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3 text-xs text-blue-900 space-y-2">
+                        <div className="font-semibold">Costuri {activeMachine.name}</div>
+
+                        {normalizeMethodGroup(activeMachine.equipmentType ?? activeMachine.type) === 'DIGITAL' && (
+                          <div className="space-y-2">
+                            <div className="rounded border border-blue-200 bg-white/70">
+                              <div className="grid grid-cols-[1fr_auto_auto] gap-2 px-2 py-1 text-[11px] font-semibold text-blue-900 border-b border-blue-100">
+                                <span>Profil</span>
+                                <span>PPM</span>
+                                <span>Cost/pag</span>
+                              </div>
+                              {getDigitalSpeedCostRows(activeMachine).map((row) => (
+                                <div key={`${activeMachine.id}-${row.label}-${row.ppm}`} className="grid grid-cols-[1fr_auto_auto] gap-2 px-2 py-1 text-[11px] text-blue-900">
+                                  <span>{row.label}</span>
+                                  <span className="font-medium">{row.ppm > 0 ? row.ppm : '-'}</span>
+                                  <span className="font-semibold">{row.costPerPage.toFixed(4)} lei</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {normalizeMethodGroup(activeMachine.equipmentType ?? activeMachine.type) === 'LARGE_FORMAT' && (
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                            <span>Cerneală / m²:</span>
+                            <span className="font-medium">{Number(activeMachine.inkPerM2 ?? 0).toFixed(4)} lei</span>
+                            <span>Material / m²:</span>
+                            <span className="font-medium">{Number(activeMachine.materialPerM2 ?? 0).toFixed(4)} lei</span>
+                            <span>Mentenanță / m²:</span>
+                            <span className="font-medium">{Number(activeMachine.maintCostPerM2 ?? 0).toFixed(4)} lei</span>
+                          </div>
+                        )}
+
+                        {normalizeMethodGroup(activeMachine.equipmentType ?? activeMachine.type) === 'HOURLY' && (
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                            <span>Cost mașină / oră:</span>
+                            <span className="font-medium">{Number(activeMachine.costPerHour ?? 0).toFixed(2)} lei</span>
+                            <span>Cost operator / oră:</span>
+                            <span className="font-medium">{Number(activeMachine.operatorCostPerHour ?? 0).toFixed(2)} lei</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             {/* Costs */}
-            <div>
-              <FormLabel className="mb-2 block">
-                {isOutsourced ? 'Costuri Furnizor' : isMixed ? 'Costuri interne + furnizor' : 'Costuri'}
-              </FormLabel>
-              {isOutsourced ? (
+            {(isOutsourced || isMixed) && (
+              <div>
+                <FormLabel className="mb-2 block">Costuri Furnizor</FormLabel>
                 <div className="grid grid-cols-2 gap-4">
                   <FormField
                     name="costFurnizorPerM2"
@@ -497,99 +624,8 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
                     )}
                   />
                 </div>
-              ) : (
-                <div className="grid grid-cols-3 gap-4">
-                <FormField
-                  name="baseCost"
-                  render={({ field }) => (
-                    <div>
-                      <FormLabel className="text-xs text-gray-600">Cost de bază (lei)</FormLabel>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="0.00"
-                        {...field}
-                        value={field.value ?? ""}
-                        onChange={(e) => {
-                          const val = e.target.value ? parseFloat(e.target.value) : null;
-                          field.onChange(val !== null && !isNaN(val) ? val : null);
-                        }}
-                      />
-                      <FormMessage />
-                    </div>
-                  )}
-                />
-
-                <FormField
-                  name="costPerM2"
-                  render={({ field }) => (
-                    <div>
-                      <FormLabel className="text-xs text-gray-600">Cost per m² (lei)</FormLabel>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="0.00"
-                        {...field}
-                        value={field.value ?? ""}
-                        onChange={(e) => {
-                          const val = e.target.value ? parseFloat(e.target.value) : null;
-                          field.onChange(val !== null && !isNaN(val) ? val : null);
-                        }}
-                      />
-                      <FormMessage />
-                    </div>
-                  )}
-                />
-
-                <FormField
-                  name="costPerSheet"
-                  render={({ field }) => (
-                    <div>
-                      <FormLabel className="text-xs text-gray-600">Cost per coală (lei)</FormLabel>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="0.00"
-                        {...field}
-                        value={field.value ?? ""}
-                        onChange={(e) => {
-                          const val = e.target.value ? parseFloat(e.target.value) : null;
-                          field.onChange(val !== null && !isNaN(val) ? val : null);
-                        }}
-                      />
-                      <FormMessage />
-                    </div>
-                  )}
-                />
               </div>
-              )}
-
-              {isMixed && (
-                <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                  Mod Mixt: metoda include atât costuri interne, cât și costuri furnizor.
-                </div>
-              )}
-            </div>
-
-            {/* Speed */}
-            {!isOutsourced && <FormField
-              name="speed"
-              render={({ field }) => (
-                <div>
-                  <FormLabel>Viteză producție</FormLabel>
-                  <Input
-                    {...field}
-                    value={field.value || ""}
-                    placeholder="ex: 25 m²/oră"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">Specificați viteza de producție estimată</p>
-                  <FormMessage />
-                </div>
-              )}
-            />}
+            )}
 
             {/* Dimensions */}
             {!isOutsourced && <div>
@@ -677,119 +713,12 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
               )}
             />
           </div>
-        )}
-
-        {/* TAB: Compatibilities */}
-        {activeTab === 'compatibilities' && !isOutsourced && (
-          <div className="space-y-6">
-            {/* Materials */}
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <FormLabel className="text-base font-semibold">Materiale compatibile</FormLabel>
-                <Badge variant="default">
-                  {form.watch("compatibleMaterialIds")?.length || 0} afișate
-                </Badge>
-              </div>
-              <div className="max-h-64 overflow-y-auto border border-gray-300 rounded-lg p-3 space-y-2 bg-gray-50">
-                {materials.length === 0 ? (
-                  <p className="text-sm text-gray-500 text-center py-4">Nu există materiale active</p>
-                ) : (
-                  materials
-                    .filter((material) => form.watch("compatibleMaterialIds")?.includes(material.id))
-                    .map((material) => (
-                      <div
-                        key={material.id}
-                        className="flex items-center justify-between gap-3 rounded border border-gray-200 bg-white px-3 py-2"
-                      >
-                        <div className="flex-1">
-                          <div className="text-sm font-medium text-gray-900">{material.name}</div>
-                          <div className="text-xs text-gray-500">
-                            {material.category?.name || 'N/A'} • {material.unit}
-                          </div>
-                        </div>
-                        {material.stock < material.minStock && (
-                          <Badge variant="danger" size="sm">Stoc scăzut</Badge>
-                        )}
-                      </div>
-                    ))
-                )}
-              </div>
-              <p className="text-xs text-gray-500 mt-2">
-                Materialele compatibile sunt definite la nivelul echipamentelor și se afișează aici doar ca referință.
-              </p>
-            </div>
-
-            {/* Equipment */}
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <FormLabel className="text-base font-semibold">Echipamente compatibile</FormLabel>
-                <Badge variant="default">
-                  {form.watch("compatibleEquipmentIds")?.length || 0} selectate
-                </Badge>
-              </div>
-              <FormField
-                name="compatibleEquipmentIds"
-                render={({ field }) => (
-                  <div>
-                    <div className="max-h-64 overflow-y-auto border border-gray-300 rounded-lg p-3 space-y-2 bg-gray-50">
-                      {machines.length === 0 ? (
-                        <p className="text-sm text-gray-500 text-center py-4">Nu există echipamente active</p>
-                      ) : (
-                        machines.map((machine) => (
-                          <label
-                            key={machine.id}
-                            className="flex items-center gap-3 cursor-pointer hover:bg-white p-2.5 rounded transition-colors"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={field.value?.includes(machine.id)}
-                              onChange={() => toggleMachine(machine.id)}
-                              className="w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
-                            />
-                            <div className="flex-1">
-                              <div className="text-sm font-medium text-gray-900">{machine.name}</div>
-                              <div className="text-xs text-gray-500">
-                                {machine.type} • {machine.status}
-                              </div>
-                            </div>
-                            <Badge 
-                              variant={
-                                machine.status === 'AVAILABLE' ? 'success' :
-                                machine.status === 'IN_USE' ? 'warning' :
-                                'default'
-                              }
-                              size="sm"
-                            >
-                              {machine.status === 'AVAILABLE' ? 'Liber' :
-                               machine.status === 'IN_USE' ? 'Ocupat' :
-                               machine.status === 'MAINTENANCE' ? 'Mentenanță' :
-                               machine.status}
-                            </Badge>
-                          </label>
-                        ))
-                      )}
-                    </div>
-                    <p className="text-xs text-gray-500 mt-2">
-                      Selectează echipamentele care pot utiliza această metodă
-                    </p>
-                    <FormMessage />
-                  </div>
-                )}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* TAB: Consumables */}
-        {activeTab === 'consumables' && printMethod && !isOutsourced && (
-          <ConsumablesManager printMethodId={printMethod.id} />
-        )}
         </Form>
 
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-4 border-t bg-gray-50 rounded-b-xl">
           <div className="text-xs text-gray-500">
-            {printMethod ? `ID: ${printMethod.id}` : 'Metodă nouă'}
+            {printMethodId ? `ID: ${printMethodId}` : 'Metodă nouă'}
           </div>
           <div className="flex items-center gap-3">
             <Button
@@ -809,7 +738,52 @@ export function PrintMethodForm({ printMethod, onClose, onSave }: PrintMethodFor
             </Button>
           </div>
         </div>
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+
+      {isMachinePickerOpen && methodMode !== 'OUTSOURCE' && (
+        <Modal isOpen={isMachinePickerOpen} onClose={() => setIsMachinePickerOpen(false)} size="md">
+          <div className="bg-white rounded-xl shadow-2xl">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h3 className="text-lg font-semibold text-gray-900">Selectează imprimantele</h3>
+              <p className="mt-1 text-sm text-gray-500">Bifează echipamentele care pot utiliza această metodă.</p>
+            </div>
+            <div className="max-h-[55vh] overflow-y-auto px-6 py-4 space-y-2">
+              {compatibleMachines.length === 0 ? (
+                <p className="text-sm text-gray-500">Nu există imprimante compatibile pentru tipul selectat.</p>
+              ) : (
+                compatibleMachines.map((machine) => {
+                  const checked = selectedMachineIds.includes(machine.id);
+
+                  return (
+                    <label
+                      key={machine.id}
+                      className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                        checked
+                          ? 'border-blue-300 bg-blue-50 text-blue-900'
+                          : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleMachine(machine.id)}
+                        className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span className="font-medium">{machine.name}</span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+            <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-end">
+              <Button type="button" variant="primary" onClick={() => setIsMachinePickerOpen(false)}>
+                Gata
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

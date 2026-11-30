@@ -44,7 +44,7 @@ export function ConfirmDialog({
     try {
       await onConfirm();
       onClose();
-    } catch (_error) {
+    } catch (error) {
       console.error('Confirmation error:', error);
     } finally {
       setLoading(false);

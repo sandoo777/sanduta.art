@@ -1,6 +1,7 @@
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
+import { applyOrderStatusTransition } from '@/lib/order-status-transitions';
 
 const MAX_RETRIES = 5;
 const BASE_BACKOFF_MS = 1_000;
@@ -101,12 +102,15 @@ export async function processWebhookRetries(): Promise<RetryResult> {
       const paymentStatus = mapStatus(status);
       const orderStatus = paymentStatus === 'PAID' ? 'IN_PREPRODUCTION' : 'PENDING';
 
-      await prisma.$transaction([
-        prisma.order.update({
-          where: { id: orderId },
-          data: { paymentStatus, status: orderStatus },
-        }),
-        prisma.orderTimeline.create({
+      await prisma.$transaction(async (tx) => {
+        await applyOrderStatusTransition({
+          orderId,
+          nextStatus: orderStatus,
+          paymentStatus,
+          tx,
+        });
+
+        await tx.orderTimeline.create({
           data: {
             orderId,
             eventType: 'payment_update_retry',
@@ -117,8 +121,8 @@ export async function processWebhookRetries(): Promise<RetryResult> {
               source: 'webhook_retry',
             } as Prisma.InputJsonValue,
           },
-        }),
-      ]);
+        });
+      });
 
       await prisma.$executeRaw`
         UPDATE webhook_events

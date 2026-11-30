@@ -22,4 +22,13 @@ describe('machine validation', () => {
       })
     ).toBeNull();
   });
+
+  it('normalizes legacy digital and hourly values through the shared validator', () => {
+    expect(validateMachinePayload({ equipmentType: 'DIGITAL', costClickColor: null, costClickBW: null })).toBeNull();
+    expect(validateMachinePayload({ equipmentType: 'HOURLY', costPerHour: 50 })).toBeNull();
+  });
+
+  it('requires speed for UV equipment', () => {
+    expect(validateMachinePayload({ equipmentType: 'UV' })).toBe('Câmpul "Viteză (m²/h)" este obligatoriu pentru echipamente Large Format / UV / DTF / Sublimation');
+  });
 });

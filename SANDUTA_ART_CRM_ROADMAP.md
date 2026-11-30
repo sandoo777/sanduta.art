@@ -15,9 +15,9 @@
 
 ## Status global
 
-**Ultimul reper dovedit:** `CRM-035` — regresia Edit Echipament remediată (încărcare detalii complete la edit, eliminare opțiuni incompatibile `test/Test 2`, teste țintite PASS).  
-**Task activ imediat:** `CRM-040` — coada zilnică de comenzi.  
-**Progres total roadmap:** `4/11 DONE`, `1/11 IN PROGRESS`, `1/11 NEXT`, `5/11 TODO`.
+**Ultimul reper dovedit:** `CRM-035` — persistența echipamentelor este realiniată la coloanele JSONB existente; GET/PATCH/validări/tipuri validate prin 33 teste.  
+**Task activ imediat:** `CRM-050` — calculator comercial de prețuri (în analiză); CRM-040 AWAITING_USER_TEST.  
+**Progres total roadmap:** `5/11 DONE`, `1/11 IN PROGRESS`, `0/11 NEXT`, `5/11 TODO`, `0/11 BLOCKED`.
 **Checkpoint transversal de închis:** `CRM-005` — includerea corecțiilor recente în commit-uri selective, fără alterarea indexului/worktree.  
 **Problema tehnică amânată:** `TECH-010` — istoric migrări Prisma nefuncțional; trebuie rezolvat înainte de deployment/migrări automate.
 
@@ -29,43 +29,52 @@
 | **CRM-010** | Quick Order: client, produse, preț, confirmare | ✅ DONE (API/test) | Flux implementat în `/operator/orders/new`; test E2E pe baza izolată confirmă creare, preț, listare, producție. Acceptanța UX în browser este separată, la CRM-030. |
 | **CRM-020** | Fiabilitate: idempotency + concurență + numere comenzi | ✅ DONE (scope testat) | E2E a raportat PASS pentru replay, concurență și unicitate; păstrarea mecanismului existent de numerotare. Extinderea acoperirii se face doar când apar cazuri reale. |
 | **CRM-030** | Validare practică în browser pentru operator | ✅ DONE | Flux validat în browser: căutare/creare client, adăugare 2 produse, calcul quote, salvare comandă, deschidere detalii comandă, navigare înapoi între pași; fără regresii detectate în scope-ul testat. |
-| **CRM-035** | Equipment Regression Recovery (Edit Echipament) | ✅ DONE | La deschiderea editării se încarcă datele complete ale echipamentului prin endpoint pe ID; selectorul „Metoda tipar” nu mai include tipuri custom incompatibile cu enum-ul de echipament; teste țintite pentru hook și tab-uri PASS. |
-| **CRM-040** | Coada zilnică de comenzi | ⬜ NEXT | Listare, filtrare, căutare, termen, responsabil și status, reutilizând Orders existent; operatorul găsește și actualizează comanda fără circuit paralel. |
-| **CRM-050** | Pricing comercial real | ⬜ TODO | Pentru produsele prioritare, costurile și prețurile se calculează conform regulilor existente; discounturile și excepțiile sunt autorizate, explicabile și testate. |
-| **CRM-060** | Predare comandă către producție | ⬜ TODO | Comanda confirmată este vizibilă pentru producție, cu fișier/observații, sarcini și tranziții valide; evitarea dublării joburilor. |
-| **CRM-070** | Materiale, stoc și aprovizionare conectate la comandă | ⬜ TODO | Verificare disponibilitate, consum/rezervare, necesar materiale și legare la Purchasing, prin modulele deja existente. |
-| **CRM-080** | Unificarea intrărilor online/offline | ⬜ TODO | Comenzile online și offline apar în același flux CRM și folosesc modelul și regulile comune. |
-| **CRM-090** | Stabilizare pentru utilizare zilnică / release | ⬜ TODO | Teste de regresie relevante, roluri și audit, backup, fluxuri critice verificate, problemele de deployment rezolvate. |
+| **CRM-035** | Equipment Regression Recovery (Edit Echipament) | ✅ DONE | Coloanele JSONB existente sunt realiniate în Prisma; GET/PATCH citește și persistă `speedProfiles`, `maintenanceComponents`, `tonerConsumables`; câmpurile lipsă din request nu sunt suprascrise; 33 teste relevante PASS. |
+| **CRM-035-PERSISTENCE** | ✅ DONE | Coloanele reale în `sanduta:5432` sunt JSONB și compatibile; migrarea istorică nu are înregistrare `_prisma_migrations`, dar nu este necesară o migrație suplimentară pentru coloanele existente; nicio operație DB de scriere nu a fost executată. |
+| **CRM-040** | Coada zilnică de comenzi | 👁️ AWAITING_USER_TEST | Afișarea listei confirmată vizual provizoriu. Filtrele, termenul, responsabilul, urgente/întârziate, resetarea și deschiderea detaliilor rămân de verificat înainte de lansare. Îmbunătățirile UI se amână pentru polish. |
+| **CRM-050** | Pricing comercial real | 🔄 IN PROGRESS (analiză) | Există motor configurator, quote offline și costuri de producție; urmează propunerea unui increment care unifică senza destrucție și păstrează lock-ul de preț al comenzilor. Nu este începută implementarea. |
 
-## Probleme tehnice și lucrări amânate
+## EQP V1 — Constructorul de Echipamente
 
-| ID | Situație | Regulă |
-|---|---|---|
-| **TECH-010** | ⚠️ Migrarea `20261029120000_add_stock_movement_idempotency_unique` eșuează pe test din cauza lipsei `stock_movements`; E2E a fost executat după `prisma db push --accept-data-loss` pe `sanduta_test`. | Nu blochează imediat smoke test-ul UI. **Blochează însă încrederea într-un deployment reproductibil.** Fără `migrate deploy`, `db push`, `--accept-data-loss`, reset sau schimbări Prisma fără aprobare distinctă. |
-| **TECH-020** | ⏸️ Erori TypeScript globale preexistente | Se remediază la nevoie pe aria schimbată; baseline separat înainte de release. Nu se refactorizează tot proiectul acum. |
-| **TECH-030** | ⏸️ Extinderea suitelor DB-backed | Se rulează doar când taskul o cere, pe `127.0.0.1:5434/sanduta_test`, cu gardă de identitate și cleanup. |
+**Progres EQP confirmat:** 40% (`EQP-010` + `EQP-020` + `EQP-025A` + `EQP-025A.1`).  
+**Progres EQP țintă EQP-025B.1:** 46% după migrație, teste în DB izolată și acceptare utilizator.
 
-## Reguli nenegociabile
+| ID | Pondere | Task | Stare |
+|---|---:|---|---|
+| **EQP-010** | 10% | Audit funcțional Digital Sheet și echipamente | ✅ DONE |
+| **EQP-020** | 15% | Bază tipuri și înțelegere domeniu | ✅ DONE |
+| **EQP-025A** | 15% | Biblioteca de tipuri + afișare în arbore | ✅ DONE |
+| **EQP-025A.1** | — | Consolidare navigare Echipamente cu taburi Utilaje/Bibliotecă | ✅ DONE |
+| **EQP-025B** | 20% | Persistență configurabilă și gestionare catalog | 🔄 IN PROGRESS |
+| **EQP-025B.1** | — | Biblioteca persistentă de tipuri EQP | 👁️ AWAITING_USER_TEST |
+| **EQP-025C** | 20% | Constructor parametrizat per tip | ⬜ TODO |
+| **EQP-025D** | 10% | Migrare/legare echipamente fizice existente | ⬜ TODO |
+| **EQP-030** | 5% | Integrare în calculator și producție | ⬜ TODO |
+| **EQP-090** | 5% | Validare finală și lansare | ⬜ TODO |
 
-1. **Preservarea funcționalităților existente**: inspectează implementarea și dependențele înainte de edit; extinde, nu rescrie; testează regresiile relevante.
-2. **Un singur task activ** și cel mult un blocaj transversal de siguranță; fără audituri globale la fiecare cerere.
-3. **O singură sursă de progres**: acest fișier. Nu modifica automat `ROADMAP_MIS.md`.
-4. **Fără operații Git destructive**: nu `reset`, `restore`, `clean`, `stash`, `read-tree`; nu stage global; nu push public; verifică fiecare commit.
-5. **Fără operații DB/migrări neautorizate**: `prisma db push` (mai ales `--accept-data-loss`), `migrate deploy`, reset, `TRUNCATE`, operații masive sau conexiuni 5432 sunt interzise fără aprobare explicită. Testele de scriere sunt permise doar când sunt autorizate separat și izolate.
-6. **Nu declara PASS** pentru teste neexecutate sau rezultate doar inferate din cod.
-7. **Nicio funcție existentă nu se șterge, dezactivează sau înlocuiește incompatibil** fără aprobare.
+**Regulă EQP-025A:** catalogul este declarativ și consultativ; nu reprezintă utilaje fizice, nu modifică Prisma și nu este tratat ca persistență finală.
 
-## Formatul scurt de raportat la fiecare task
+## MASTER — Modulul Echipamente
 
-```text
-ROADMAP: CRM-___ | STATUS: DONE / IN PROGRESS / BLOCKED
-PROGRES: X/Y taskuri prioritare acceptate
-REALIZAT: ... (maxim 2 rânduri)
-TESTE: PASS n / FAIL n / SKIPPED n
-REGRESII: none detected in tested scope / details
-GIT: commit SHA sau NOT_COMMITTED
-BLOCAJ: none / descriere
-URMATORUL: CRM-___ — [acțiune unică]
-```
+**Task activ:** `EQP-025B.1` — Bibliotecă persistentă și CRUD pentru tipuri de echipamente.  
+**Progres confirmat finalizat:** `15%` (`EQP-010` 5% + `EQP-020` 5% + `EQP-025A` 5%).  
+**Progres curent:** `15% confirmat`; `EQP-025B.1` rămâne în `AWAITING_USER_TEST` și nu adaugă procente înainte de acceptare.  
+**Next target:** `25%` după acceptarea EQP-025B.1.
 
-**Actualizare:** după fiecare task modifică doar starea acelui ID, proba de acceptanță și `Ultimul reper` / `Task activ`. Nu rescrie tot roadmap-ul și nu genera rapoarte de lungime mare.
+| ID | Pondere | Task | Stare |
+|---|---:|---|---|
+| **EQP-010** | 5% | Audit echipamente | ✅ DONE |
+| **EQP-020** | 5% | Research, arhitectură și clasificare | ✅ DONE |
+| **EQP-025A** | 5% | Arbore tipuri și navigare | ✅ DONE |
+| **EQP-025B.1** | 10% | Bibliotecă persistentă și CRUD | 👁️ AWAITING_USER_TEST |
+| **EQP-025B.2** | 10% | Bibliotecă de câmpuri | ⬜ TODO |
+| **EQP-025B.3** | 10% | Constructor de șabloane și versionare | ⬜ TODO |
+| **EQP-025C** | 15% | Formulare dinamice | ⬜ TODO |
+| **EQP-025D** | 10% | Profile tehnice/economice | ⬜ TODO |
+| **EQP-030** | 15% | Cele 7 categorii de utilaje existente | ⬜ TODO |
+| **EQP-070** | 10% | Compatibilități, consumabile, costuri și integrare producție | ⬜ TODO |
+| **EQP-090** | 5% | Teste finale, migrare controlată și acceptare | ⬜ TODO |
+
+**TOTAL MASTER:** `100%` (5 + 5 + 5 + 10 + 10 + 10 + 15 + 10 + 15 + 10 + 5 = 100).  
+**Regulă de progres:** procentele se acordă numai după teste automate relevante și acceptare manuală explicită. Tipurile rămân separate de utilajele fizice și metodele de tipar; finisările rămân într-un compartiment separat.  
+**Nu se începe EQP-025B.2** până la închiderea EQP-025B.1. Nu se execută migrații neautorizate sau operațiuni de ștergere a datelor existente.

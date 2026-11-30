@@ -1,0 +1,2023 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SANDUTA.ART Material Consumption API",
+    "version": "0.1.0",
+    "description": "Canonical API contract for the current production-job material consumption flow. This specification is intentionally versioned to the legacy Next.js implementation and is used as the contract baseline until the backend is extracted or replaced."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current application server; route is mounted under the app's baseline URL structure."
+    }
+  ],
+  "tags": [
+    {
+      "name": "Production Jobs",
+      "description": "Material consumption and production-job cost reconciliation."
+    },
+    {
+      "name": "Catalog",
+      "description": "Public product catalog and configurator payloads exposed by the current Next.js app."
+    },
+    {
+      "name": "Orders",
+      "description": "Commercial order lifecycle transitions exposed by the admin status endpoint."
+    }
+  ],
+  "security": [
+    {
+      "sessionAuth": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sessionAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "next-auth.session-token",
+        "description": "Legacy NextAuth session cookie used to authenticate the caller. The same auth semantics are enforced by requireRole(['ADMIN','MANAGER','OPERATOR'])."
+      }
+    },
+    "schemas": {
+      "MaterialUnit": {
+        "type": "string",
+        "enum": [
+          "m2",
+          "meter",
+          "m",
+          "ml",
+          "liter",
+          "l",
+          "g",
+          "kg",
+          "unit",
+          "buc",
+          "pcs",
+          "sheet"
+        ],
+        "description": "Normalized material unit values used by the consumer. Values are normalized by normalizeMaterialUnit() before stock and usage calculations."
+      },
+      "MaterialConsumptionRequest": {
+        "type": "object",
+        "description": "Request payload accepted by the current job material consumption endpoint.",
+        "required": [
+          "materialId"
+        ],
+        "properties": {
+          "materialId": {
+            "type": "string",
+            "description": "Material identifier to consume against the given job.",
+            "example": "mat_123"
+          },
+          "formatId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional format identifier used to resolve format-based dimensions.",
+            "example": "fmt_456"
+          },
+          "width_mm": {
+            "type": "number",
+            "nullable": true,
+            "description": "Optional material width in millimeters. A positive finite value is required for sheet-like materials or when the format provides the default width.",
+            "example": 210
+          },
+          "height_mm": {
+            "type": "number",
+            "nullable": true,
+            "description": "Optional material height in millimeters. Required for sheet-based materials when width and height are not supplied by the material or format.",
+            "example": 297
+          },
+          "length_mm": {
+            "type": "number",
+            "nullable": true,
+            "description": "Optional length in millimeters when the material usage depends on roll length.",
+            "example": 1500
+          },
+          "quantity": {
+            "type": "number",
+            "nullable": true,
+            "description": "Positive quantity to consume. When omitted, the business logic derives the consumption from the material geometry and consumption rules. When provided, it must be greater than zero.",
+            "example": 2
+          },
+          "unit": {
+            "$ref": "#/components/schemas/MaterialUnit"
+          }
+        },
+        "additionalProperties": true
+      },
+      "MaterialConsumptionUsage": {
+        "type": "object",
+        "required": [
+          "id",
+          "consumed",
+          "unit",
+          "cost",
+          "remainingInventory"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Created job material usage record identifier."
+          },
+          "consumed": {
+            "type": "number",
+            "description": "Quantity consumed by the transaction. This value is equal to the requested quantity when set, otherwise it is computed by the material consumption calculator."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/MaterialUnit"
+          },
+          "cost": {
+            "type": "number",
+            "description": "Material cost for the consumed quantity, rounded to two decimal places before being returned."
+          },
+          "remainingInventory": {
+            "type": "number",
+            "description": "Inventory quantity remaining after the decrement."
+          }
+        }
+      },
+      "MaterialConsumptionSuccessResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "usage"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "usage": {
+            "$ref": "#/components/schemas/MaterialConsumptionUsage"
+          }
+        }
+      },
+      "ProductionStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PROGRESS",
+          "ON_HOLD",
+          "COMPLETED",
+          "CANCELED"
+        ],
+        "description": "Actual Prisma enum values used by the production job lifecycle. These are the only status values accepted by PATCH /api/admin/production/{id}."
+      },
+      "ProductionPriority": {
+        "type": "string",
+        "enum": [
+          "LOW",
+          "NORMAL",
+          "HIGH",
+          "URGENT"
+        ],
+        "description": "Actual Prisma enum values used by the production job priority field."
+      },
+      "ProductionJobTransitionRequest": {
+        "type": "object",
+        "description": "Partial update payload accepted by PATCH /api/admin/production/{id}. All fields are optional; validation follows the live zod schema and the application use case.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional label to apply to the production job.",
+            "example": "Print run - Banner 2x1m"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductionStatus"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/ProductionPriority"
+          },
+          "dueDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Optional ISO date/time string or null. The live route converts it with new Date(dueDate).",
+            "example": "2026-11-15T00:00:00.000Z"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional notes. Empty strings are normalized to null.",
+            "example": "Check color calibration before sign-off."
+          },
+          "assignedToId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional assigned user ID. When provided, the user must exist and have role MANAGER or OPERATOR.",
+            "example": "usr_123"
+          },
+          "productId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional product relation identifier.",
+            "example": "prod_123"
+          },
+          "machineId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional machine relation identifier. The route validates machine availability and compatibility before finalizing the update.",
+            "example": "mach_123"
+          },
+          "printMethodId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional print method relation identifier. The route ensures the selected method is active and compatible.",
+            "example": "pm_123"
+          },
+          "materialId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional material relation identifier. The route checks compatibility against the machine and print method before accepting the patch.",
+            "example": "mat_123"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductionJobUserSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ProductionJobOrderSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "customerName",
+          "totalPrice",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customerName": {
+            "type": "string",
+            "nullable": true
+          },
+          "totalPrice": {
+            "type": "number",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ProductionJobProductSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "printMethodId",
+          "materialId",
+          "isOutsourced"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "printMethodId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "materialId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isOutsourced": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProductionJobMachineSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "equipmentType",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "equipmentType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProductionJobPrintMethodSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "isOutsourced",
+          "termenFurnizor"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isOutsourced": {
+            "type": "boolean"
+          },
+          "termenFurnizor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProductionJobMaterialSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "unit",
+          "category"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProductionJobTransitionSuccessResponse": {
+        "type": "object",
+        "description": "Successful PATCH response returned by the live route after the job is updated and the transaction completes.",
+        "required": [
+          "id",
+          "orderId",
+          "name",
+          "status",
+          "priority",
+          "assignedToId",
+          "machineId",
+          "printMethodId",
+          "materialId",
+          "startedAt",
+          "completedAt",
+          "dueDate",
+          "notes",
+          "order",
+          "product",
+          "assignedTo",
+          "machine",
+          "printMethod",
+          "material"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "orderId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductionStatus"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/ProductionPriority"
+          },
+          "assignedToId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machineId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "printMethodId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "materialId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "$ref": "#/components/schemas/ProductionJobOrderSummary"
+          },
+          "product": {
+            "$ref": "#/components/schemas/ProductionJobProductSummary"
+          },
+          "assignedTo": {
+            "$ref": "#/components/schemas/ProductionJobUserSummary"
+          },
+          "machine": {
+            "$ref": "#/components/schemas/ProductionJobMachineSummary"
+          },
+          "printMethod": {
+            "$ref": "#/components/schemas/ProductionJobPrintMethodSummary"
+          },
+          "material": {
+            "$ref": "#/components/schemas/ProductionJobMaterialSummary"
+          }
+        }
+      },
+      "ProductionJobValidationErrorResponse": {
+        "type": "object",
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "object",
+            "description": "Field-to-message validation map produced by validateInput() when the request payload fails schema validation.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProductionJobErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Business rule or runtime error returned by the route (for example: Invalid status transition: PENDING → COMPLETED)."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional server timestamp emitted by helper responses when present."
+          }
+        }
+      },
+      "PurchaseOrderStatus": {
+        "type": "string",
+        "enum": [
+          "DRAFT",
+          "PENDING_APPROVAL",
+          "SENT",
+          "RECEIVED",
+          "CANCELLED"
+        ],
+        "description": "Actual Prisma purchase order statuses used by the PO receive flow. The route authorizes ADMIN, MANAGER, and OPERATOR roles and transitions SENT → RECEIVED when the receipt is accepted."
+      },
+      "PurchaseOrderReceiveLineInput": {
+        "type": "object",
+        "required": [
+          "materialId",
+          "quantity"
+        ],
+        "properties": {
+          "materialId": {
+            "type": "string",
+            "description": "Material identifier to receive against the purchase order.",
+            "example": "mat_123"
+          },
+          "quantity": {
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Positive quantity received for the material. The runtime route rejects non-finite values or values <= 0.",
+            "example": 5
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional unit override for the receipt line. When omitted, the route defaults to 'unit'.",
+            "example": "pcs"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PurchaseOrderReceiveRequest": {
+        "type": "object",
+        "required": [
+          "receivedQuantities"
+        ],
+        "properties": {
+          "receivedQuantities": {
+            "type": "array",
+            "description": "Material quantities being received against the purchase order.",
+            "items": {
+              "$ref": "#/components/schemas/PurchaseOrderReceiveLineInput"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PurchaseOrderReceiveSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Purchase order identifier."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PurchaseOrderStatus"
+          }
+        }
+      },
+      "PurchaseOrderReceiveSuccessResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "item"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "item": {
+            "$ref": "#/components/schemas/PurchaseOrderReceiveSummary"
+          }
+        }
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PREPRODUCTION",
+          "IN_DESIGN",
+          "IN_PRODUCTION",
+          "IN_PRINTING",
+          "QUALITY_CHECK",
+          "READY_FOR_DELIVERY",
+          "DELIVERED",
+          "CANCELLED"
+        ],
+        "description": "Actual Prisma enum values accepted by PATCH /api/admin/orders/{id}/status."
+      },
+      "OrderStatusTransitionRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OrderStatusTransitionSuccessResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Order identifier."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Timestamp returned by the live route after the status transition transaction."
+          }
+        }
+      },
+      "ValidationErrorItem": {
+        "type": "object",
+        "required": [
+          "field",
+          "message"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "Request field that failed validation or business invariant checks."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable validation or business message."
+          }
+        }
+      },
+      "BusinessErrorResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "errors"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationErrorItem"
+            }
+          }
+        }
+      },
+      "StandardErrorResponse": {
+        "type": "object",
+        "required": [
+          "error",
+          "timestamp"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable error message for validation or generic server failures."
+          },
+          "details": {
+            "description": "Optional additional details payload when provided by the server helper.",
+            "nullable": true
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp from the server-side Response helper."
+          }
+        }
+      },
+      "UnauthorizedResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "Unauthorized",
+              "Unauthorized: User not found or inactive"
+            ]
+          }
+        }
+      },
+      "ForbiddenResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "Forbidden: Insufficient permissions"
+            ]
+          }
+        }
+      },
+      "ProductConfiguratorOptionValue": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "value"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "priceModifier": {
+            "type": "number",
+            "nullable": true
+          },
+          "disabled": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "hidden": {
+            "type": "boolean",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "required",
+          "values"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "dropdown",
+              "radio",
+              "checkbox",
+              "numeric",
+              "color"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorOptionValue"
+            }
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "condition",
+                "action"
+              ],
+              "properties": {
+                "condition": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorMaterialConstraint": {
+        "type": "object",
+        "properties": {
+          "maxWidth": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxHeight": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "minWidth": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "minHeight": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "mm",
+              "cm",
+              "m",
+              null
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorMaterial": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "unit",
+          "costPerUnit"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "costPerUnit": {
+            "type": "number"
+          },
+          "colorName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "colorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thumbnailUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thumbnailImage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "macroTextureUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "macroTextureImage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priceModifier": {
+            "type": "number",
+            "nullable": true
+          },
+          "constraints": {
+            "$ref": "#/components/schemas/ProductConfiguratorMaterialConstraint"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorPrintMethod": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "materialIds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "costPerM2": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "costPerSheet": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxWidth": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxHeight": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "materialIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorFinishing": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "compatibleMaterialIds",
+          "compatiblePrintMethodIds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "costFix": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "costPerUnit": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "costPerM2": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "priceModifier": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "compatibleMaterialIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "compatiblePrintMethodIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorPriceBreak": {
+        "type": "object",
+        "required": [
+          "minQuantity",
+          "maxQuantity",
+          "pricePerUnit"
+        ],
+        "properties": {
+          "minQuantity": {
+            "type": "number"
+          },
+          "maxQuantity": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "pricePerUnit": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorPricing": {
+        "type": "object",
+        "required": [
+          "type",
+          "basePrice"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "per_unit",
+              "per_sqm",
+              "per_weight",
+              "formula",
+              "custom"
+            ]
+          },
+          "basePrice": {
+            "type": "number"
+          },
+          "priceBreaks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorPriceBreak"
+            }
+          },
+          "formula": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "value"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "percentage",
+                    "fixed"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                },
+                "minQuantity": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorProduction": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "timeMinutes",
+                "order"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "machineId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeMinutes": {
+                  "type": "number"
+                },
+                "order": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "estimatedTime": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "leadTimeDays": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stockQuantity": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorDimensions": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "widthMin": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "widthMax": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "heightMin": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "heightMax": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "mm",
+              "cm",
+              "m",
+              null
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "ProductConfiguratorSEO": {
+        "type": "object",
+        "properties": {
+          "metaTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metaDescription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ogImage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorDefaults": {
+        "type": "object",
+        "required": [
+          "finishingIds",
+          "optionValues",
+          "quantity"
+        ],
+        "properties": {
+          "materialId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "printMethodId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishingIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "optionValues": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            }
+          },
+          "quantity": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductConfiguratorProduct": {
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "type",
+          "active",
+          "options",
+          "materials",
+          "printMethods",
+          "finishing",
+          "pricing",
+          "images",
+          "defaultImage",
+          "defaults"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "descriptionShort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "STANDARD",
+              "CONFIGURABLE",
+              "CUSTOM"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorOption"
+            }
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorMaterial"
+            }
+          },
+          "printMethods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorPrintMethod"
+            }
+          },
+          "finishing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductConfiguratorFinishing"
+            }
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/ProductConfiguratorPricing"
+          },
+          "production": {
+            "$ref": "#/components/schemas/ProductConfiguratorProduction"
+          },
+          "dimensions": {
+            "$ref": "#/components/schemas/ProductConfiguratorDimensions"
+          },
+          "seo": {
+            "$ref": "#/components/schemas/ProductConfiguratorSEO"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultImage": {
+            "type": "string"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/ProductConfiguratorDefaults"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/api/jobs/{jobId}/consume-material": {
+      "post": {
+        "operationId": "consumeMaterialForProductionJob",
+        "summary": "Consume material for a production job",
+        "description": "Consumes material for a production job, validates the requested quantity and geometry, ensures the material has not already been consumed for that job, decrements inventory, records movement history, and reconciles the job's actual cost.",
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "Production Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "description": "Production job identifier. This value is resolved from the route parameter and must be non-empty.",
+            "schema": {
+              "type": "string",
+              "example": "job-1"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaterialConsumptionRequest"
+              },
+              "example": {
+                "materialId": "mat_123",
+                "formatId": "fmt_456",
+                "width_mm": 210,
+                "height_mm": 297,
+                "quantity": 2,
+                "unit": "unit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Material was consumed successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaterialConsumptionSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request validation failed; the generic helper response is returned with an error message and ISO timestamp.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "User is not authenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user is not allowed to consume material for a job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job, material, or format was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate consumption or insufficient stock. The route returns the business-level payload from the application use case.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server-side failure while processing the job consumption.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/production/{id}": {
+      "patch": {
+        "operationId": "updateProductionJobStatus",
+        "summary": "Update a production job lifecycle state",
+        "description": "Applies the live production-job status transition and update rules defined by the current Next.js route and extracted Production application use case. Allowed status values are the real Prisma ProductionStatus enum values: PENDING, IN_PROGRESS, ON_HOLD, COMPLETED, CANCELED.",
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "Production Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Production job identifier.",
+            "schema": {
+              "type": "string",
+              "example": "job-1"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionJobTransitionRequest"
+              },
+              "example": {
+                "status": "IN_PROGRESS",
+                "priority": "HIGH",
+                "assignedToId": "usr_123",
+                "machineId": "mach_123",
+                "printMethodId": "pm_123",
+                "materialId": "mat_123",
+                "notes": "Check color calibration."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Production job was updated successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobTransitionSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request validation failed or the business rule rejected the status transition. Validation returns an errors map; status transition failures return a simple error string.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProductionJobValidationErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "User is not authenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user is not allowed to update the production job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Production job, assigned user, machine, print method, or material was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Business rule conflict such as inactive machine, inactive print method, or incompatible assignment state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server-side failure while updating the production job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionJobErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/orders/{id}/status": {
+      "patch": {
+        "operationId": "updateOrderStatus",
+        "summary": "Update an order lifecycle status",
+        "description": "Applies the current admin order lifecycle transition rules and updates only the order status state. The route preserves commercial pricing and order item values because pricing edits are handled by separate operations with explicit pricing locks.",
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "Orders"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Order identifier.",
+            "schema": {
+              "type": "string",
+              "example": "ord_123"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderStatusTransitionRequest"
+              },
+              "example": {
+                "status": "IN_PREPRODUCTION"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Order status was updated successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderStatusTransitionSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request validation failed or business transition rules rejected the requested status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "User is not authenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user is not authorized to change order status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server-side failure while updating order status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/purchase-orders/{id}/receive": {
+      "post": {
+        "operationId": "receivePurchaseOrder",
+        "summary": "Receive a purchase order into inventory",
+        "description": "Accepts material receipts for a purchase order, validates the requested quantities, ignores duplicates via the stock movement idempotency key, updates the purchase order status to RECEIVED, and increases the related inventory item quantities inside the same PostgreSQL transaction.",
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "Purchasing"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Purchase order identifier.",
+            "schema": {
+              "type": "string",
+              "example": "po_123"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseOrderReceiveRequest"
+              },
+              "example": {
+                "receivedQuantities": [
+                  {
+                    "materialId": "mat_123",
+                    "quantity": 5,
+                    "unit": "pcs"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The purchase order was successfully marked as received and the inventory ledger was updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseOrderReceiveSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request data is invalid or the receipt payload is empty or contains non-positive quantities. The runtime helper returns the generic error payload with an ISO timestamp.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "User is not authenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user does not have the required purchasing permissions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The purchase order could not be located.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server-side failure while processing the purchase receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/{id}/configurator": {
+      "get": {
+        "operationId": "getProductConfigurator",
+        "summary": "Get the public product configurator payload",
+        "description": "Loads the live product data used by the public configurator UI. The route accepts either the product id or slug, keeps the product active-only policy, requires pricing metadata before returning payload data, and preserves the current client contract used by the catalog front end.",
+        "tags": [
+          "Catalog"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Product identifier or slug. The route resolves either value against the active product catalog record.",
+            "schema": {
+              "type": "string",
+              "example": "prod_123"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product configuration payload was loaded successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductConfiguratorProduct"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing product identifier in the request route param.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product is missing or inactive and cannot be configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Product pricing configuration is missing or invalid for the configurator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server-side failure while preparing the configurator payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

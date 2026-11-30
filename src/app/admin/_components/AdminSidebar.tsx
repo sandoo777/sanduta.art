@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -127,26 +127,19 @@ export function AdminSidebar({ isOpen = true, onClose }: AdminSidebarProps) {
     }
   });
 
+  const activeSectionId = useMemo(() => {
+    if (!pathname) return undefined;
+
+    return SIDEBAR_SECTIONS.find((section) =>
+      section.items.some((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+    )?.id;
+  }, [pathname]);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(openSections));
     }
   }, [openSections]);
-
-  useEffect(() => {
-    if (!pathname) return;
-
-    const activeSection = SIDEBAR_SECTIONS.find((section) =>
-      section.items.some((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
-    );
-
-    if (activeSection) {
-      setOpenSections((current) => ({
-        ...current,
-        [activeSection.id]: true,
-      }));
-    }
-  }, [pathname]);
 
   const isActive = (href: string) => {
     return pathname === href || pathname?.startsWith(`${href}/`);
@@ -160,7 +153,7 @@ export function AdminSidebar({ isOpen = true, onClose }: AdminSidebarProps) {
   };
 
   const renderNavSection = (section: SidebarSection) => {
-    const isExpanded = Boolean(openSections[section.id]);
+    const isExpanded = activeSectionId === section.id || Boolean(openSections[section.id]);
     const colorClasses = {
       blue: {
         bg: 'bg-blue-900/20',

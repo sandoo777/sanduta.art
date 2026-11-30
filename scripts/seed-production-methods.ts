@@ -142,24 +142,31 @@ async function main() {
   console.log('Seeding official production print methods...');
 
   for (const method of productionPrintMethods) {
-    await prisma.printMethod.upsert({
-      where: { name: method.name },
-      update: {
-        type: method.type,
-        description: method.description,
-        isOutsourced: method.isOutsourced,
-        markup: method.markup,
-        active: method.active,
-      },
-      create: {
-        name: method.name,
-        type: method.type,
-        description: method.description,
-        isOutsourced: method.isOutsourced,
-        markup: method.markup,
-        active: method.active,
-      },
-    });
+    const existing = await prisma.printMethod.findFirst({ where: { name: method.name } });
+
+    if (existing) {
+      await prisma.printMethod.update({
+        where: { id: existing.id },
+        data: {
+          type: method.type,
+          description: method.description,
+          isOutsourced: method.isOutsourced,
+          markup: method.markup,
+          active: method.active,
+        },
+      });
+    } else {
+      await prisma.printMethod.create({
+        data: {
+          name: method.name,
+          type: method.type,
+          description: method.description,
+          isOutsourced: method.isOutsourced,
+          markup: method.markup,
+          active: method.active,
+        },
+      });
+    }
 
     console.log(`- ${method.name} (${method.isOutsourced ? 'OUTSOURCE' : 'INTERNAL'})`);
   }

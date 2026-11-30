@@ -23,7 +23,7 @@ const consumableSchema = z.object({
 // GET /api/admin/machines/[id]/consumables - List consumables for a machine
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -31,7 +31,7 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { id: machineId } = params;
+    const { id: machineId } = await params;
 
     const consumables = await prisma.equipmentConsumable.findMany({
       where: { machineId },
@@ -42,7 +42,8 @@ export async function GET(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            purchasePrice: true,
+            salePrice: true,
           },
         },
       },
@@ -56,7 +57,8 @@ export async function GET(
       consumptionPerJob: c.consumptionPerJob ? Number(c.consumptionPerJob) : null,
       material: {
         ...c.material,
-        pricePerUnit: c.material.pricePerUnit ? Number(c.material.pricePerUnit) : null,
+        purchasePrice: c.material.purchasePrice ? Number(c.material.purchasePrice) : null,
+        salePrice: c.material.salePrice ? Number(c.material.salePrice) : null,
       },
     })));
   } catch (error) {
@@ -68,7 +70,7 @@ export async function GET(
 // POST /api/admin/machines/[id]/consumables - Add a consumable to a machine
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -76,7 +78,7 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { id: machineId } = params;
+    const { id: machineId } = await params;
     const body = await request.json();
     const validatedData = consumableSchema.parse(body);
 
@@ -127,7 +129,8 @@ export async function POST(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            purchasePrice: true,
+            salePrice: true,
           },
         },
       },
@@ -140,12 +143,13 @@ export async function POST(
       consumptionPerJob: consumable.consumptionPerJob ? Number(consumable.consumptionPerJob) : null,
       material: {
         ...consumable.material,
-        pricePerUnit: consumable.material.pricePerUnit ? Number(consumable.material.pricePerUnit) : null,
+        purchasePrice: consumable.material.purchasePrice ? Number(consumable.material.purchasePrice) : null,
+        salePrice: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
       },
     }, { status: 201 });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors }, { status: 400 });
+      return NextResponse.json({ error: error.issues }, { status: 400 });
     }
     console.error('Error creating consumable:', error);
     return NextResponse.json({ error: 'Failed to create consumable' }, { status: 500 });

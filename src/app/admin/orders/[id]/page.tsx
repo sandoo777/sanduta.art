@@ -8,10 +8,10 @@ interface OrderDetailPageProps {
 
 export default async function OrderDetailPage({ params }: OrderDetailPageProps) {
   const { id } = await params;
-  
+
   return (
     <div className="p-6">
-      <OrderDetails params={{ id }} />
+      <OrderDetails id={id} />
     </div>
   );
 }

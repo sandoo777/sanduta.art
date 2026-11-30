@@ -31,7 +31,7 @@ export default async function ManagerOrdersPage() {
           id: true,
           orderNumber: true,
           status: true,
-          totalAmount: true,
+          totalPrice: true,
           createdAt: true,
           customer: {
             select: {
@@ -62,7 +62,7 @@ export default async function ManagerOrdersPage() {
       customerName: order.customer?.name || 'Unknown',
       customerEmail: order.customer?.email || 'N/A',
       status: order.status,
-      totalAmount: order.totalAmount,
+      totalAmount: Number(order.totalPrice),
       createdAt: order.createdAt.toISOString(),
       items: order.orderItems.length,
     }));

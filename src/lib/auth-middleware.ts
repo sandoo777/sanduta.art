@@ -65,7 +65,7 @@ export async function requireRole(
 
   const { user } = authResult;
 
-  if (!allowedRoles.includes(user.role)) {
+  if (!allowedRoles.some((role) => role === user.role)) {
     return NextResponse.json(
       { error: 'Interzis. Nu ai permisiunile necesare.' },
       { status: 403 }
@@ -107,10 +107,10 @@ export async function requireOwnershipOrAdmin(
     return authResult;
   }
 
-  const { user: _user } = authResult;
+  const { user } = authResult;
 
   const isOwner = user.id === resourceUserId;
-  const isAdminOrManager = [UserRole.ADMIN, UserRole.MANAGER].includes(user.role);
+  const isAdminOrManager = [UserRole.ADMIN, UserRole.MANAGER].includes(user.role as UserRole);
 
   if (!isOwner && !isAdminOrManager) {
     return NextResponse.json(
@@ -123,16 +123,38 @@ export async function requireOwnershipOrAdmin(
 }
 
 /**
- * Helper pentru a wrappa route handlers cu verificare de rol
+ * Next.js App Router passes route params as a Promise in server handlers.
+ * Keep the shared auth wrappers aligned with that contract to avoid TS2344
+ * generation errors across all nested route files.
  */
+export type RouteParamMap = Record<string, string | string[] | undefined>;
+export type RouteParams = Promise<RouteParamMap>;
+
+export async function resolveRouteParamValue(
+  params: RouteParams | RouteParamMap,
+  key: string
+): Promise<string> {
+  const resolved = params instanceof Promise ? await params : params;
+  const value = resolved[key];
+  if (Array.isArray(value)) {
+    return value[0] ?? '';
+  }
+  return value ?? '';
+}
+
+type AuthRouteContext = {
+  params: RouteParams;
+  user: AuthenticatedUser;
+};
+
 export function withRole(
   allowedRoles: UserRole[],
   handler: (
     request: NextRequest,
-    context: { params: Record<string, string>; user: AuthenticatedUser }
+    context: AuthRouteContext
   ) => Promise<NextResponse>
 ) {
-  return async (request: NextRequest, context: { params: Record<string, string> }) => {
+  return async (request: NextRequest, context: { params: RouteParams }) => {
     const authResult = await requireRole(request, allowedRoles);
 
     if (authResult instanceof NextResponse) {
@@ -149,12 +171,12 @@ export function withRole(
 export function withAuth(
   handler: (
     request: NextRequest,
-    context: { params: Record<string, string>; user: AuthenticatedUser }
+    context: AuthRouteContext
   ) => Promise<NextResponse>
 ) {
-  return async (request: NextRequest, context: { params: Record<string, string> }) => {
+  return async (request: NextRequest, context: { params: RouteParams }) => {
     console.log('🔐 withAuth: Starting authentication check...');
-    
+
     const authResult = await requireAuth(request);
 
     if (authResult instanceof NextResponse) {
@@ -162,9 +184,9 @@ export function withAuth(
       return authResult;
     }
 
-    console.log('✅ withAuth: Authentication successful', { 
-      userId: authResult.user.id, 
-      role: authResult.user.role 
+    console.log('✅ withAuth: Authentication successful', {
+      userId: authResult.user.id,
+      role: authResult.user.role,
     });
 
     return handler(request, { ...context, user: authResult.user });
@@ -175,19 +197,19 @@ export function withAuth(
  * Permissions helpers
  */
 export const canManageOrders = (role: UserRole) =>
-  [UserRole.ADMIN, UserRole.MANAGER].includes(role);
+  [UserRole.ADMIN, UserRole.MANAGER].some((allowedRole) => allowedRole === role);
 
 export const canManageUsers = (role: UserRole) =>
   role === UserRole.ADMIN;
 
 export const canManageProducts = (role: UserRole) =>
-  [UserRole.ADMIN, UserRole.MANAGER].includes(role);
+  [UserRole.ADMIN, UserRole.MANAGER].some((allowedRole) => allowedRole === role);
 
 export const canManageMaterials = (role: UserRole) =>
-  [UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR].includes(role);
+  [UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR].some((allowedRole) => allowedRole === role);
 
 export const canViewReports = (role: UserRole) =>
-  [UserRole.ADMIN, UserRole.MANAGER].includes(role);
+  [UserRole.ADMIN, UserRole.MANAGER].some((allowedRole) => allowedRole === role);
 
 export const canManageProduction = (role: UserRole) =>
-  [UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR].includes(role);
+  [UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR].some((allowedRole) => allowedRole === role);

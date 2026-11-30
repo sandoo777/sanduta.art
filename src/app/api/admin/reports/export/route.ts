@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { OrderStatus, Prisma } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
@@ -15,16 +16,15 @@ export async function POST(request: NextRequest) {
       return createErrorResponse('Report type and format are required', 400);
     }
 
-    logger.info('API:Reports', 'Exporting report', { 
-      userId: user.id, 
-      reportType, 
-      format 
+    logger.info('API:Reports', 'Exporting report', {
+      userId: user.id,
+      reportType,
+      format
     });
 
     let data: OrderReportData[] | ProductReportData[] | RevenueReportData[] | CustomerReportData[] = [];
     let filename = '';
 
-    // Fetch data based on report type
     switch (reportType) {
       case 'orders':
         data = await fetchOrdersReport(dateRange);
@@ -46,13 +46,12 @@ export async function POST(request: NextRequest) {
         return createErrorResponse('Invalid report type', 400);
     }
 
-    // Export in requested format
     let fileContent: string;
     let contentType: string;
 
     switch (format) {
       case 'csv':
-        fileContent = convertToCSV(data);
+        fileContent = convertToCSV(data as unknown as Array<Record<string, unknown>>);
         contentType = 'text/csv';
         filename += '.csv';
         break;
@@ -81,7 +80,7 @@ export async function POST(request: NextRequest) {
 interface OrderReportData {
   id: string;
   orderNumber: string | null;
-  totalPrice: string;
+  totalPrice: number;
   status: string;
   paymentStatus: string;
   createdAt: Date;
@@ -101,7 +100,7 @@ interface ProductReportData {
   id: string;
   name: string;
   sku: string | null;
-  price: string;
+  price: number;
   active: boolean;
   category: {
     name: string;
@@ -113,7 +112,7 @@ interface ProductReportData {
 
 interface RevenueReportData {
   id: string;
-  total: string | null;
+  totalPrice: number | null;
   createdAt: Date;
   status: string;
   customerName: string | null;
@@ -129,8 +128,51 @@ interface CustomerReportData {
   };
 }
 
+interface LegacyOrderItem {
+  product?: {
+    name?: string | null;
+    sku?: string | null;
+  } | null;
+  name?: string | null;
+  sku?: string | null;
+}
+
+interface LegacyOrderRecord {
+  id: string;
+  orderNumber?: string | null;
+  totalPrice?: number | string | null;
+  total?: number | string | null;
+  status: string;
+  paymentStatus?: string | null;
+  deliveryStatus?: string | null;
+  createdAt: Date;
+  customer?: {
+    name?: string | null;
+    email?: string | null;
+  } | null;
+  customerName?: string | null;
+  customerEmail?: string | null;
+  orderItems?: LegacyOrderItem[];
+  items?: LegacyOrderItem[];
+}
+
+interface LegacyProductRecord {
+  id: string;
+  name: string;
+  sku?: string | null;
+  price?: number | string | null;
+  active?: boolean;
+  category?: {
+    name?: string | null;
+  } | null;
+  _count?: {
+    orderItems?: number;
+  };
+}
+
 async function fetchOrdersReport(dateRange?: { start: string; end: string }): Promise<OrderReportData[]> {
-  const where: Parameters<typeof prisma.order.findMany>[0]['where'] = {};
+  const where: Prisma.OrderWhereInput = {};
+
   if (dateRange) {
     where.createdAt = {
       gte: new Date(dateRange.start),
@@ -138,13 +180,13 @@ async function fetchOrdersReport(dateRange?: { start: string; end: string }): Pr
     };
   }
 
-  return await prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where,
     include: {
       customer: {
         select: { name: true, email: true }
       },
-      items: {
+      orderItems: {
         include: {
           product: {
             select: { name: true, sku: true }
@@ -154,10 +196,41 @@ async function fetchOrdersReport(dateRange?: { start: string; end: string }): Pr
     },
     orderBy: { createdAt: 'desc' }
   });
+
+  return orders.map((order) => {
+    const rawOrder = order as unknown as LegacyOrderRecord;
+    const orderItems = Array.isArray(rawOrder.orderItems)
+      ? rawOrder.orderItems
+      : Array.isArray(rawOrder.items)
+        ? rawOrder.items
+        : [];
+    const customer = rawOrder.customer ?? null;
+
+    return {
+      id: rawOrder.id,
+      orderNumber: rawOrder.orderNumber ?? rawOrder.id,
+      totalPrice: Number(rawOrder.totalPrice ?? rawOrder.total ?? 0),
+      status: rawOrder.status,
+      paymentStatus: rawOrder.paymentStatus ?? 'UNKNOWN',
+      createdAt: rawOrder.createdAt,
+      customer: customer
+        ? {
+            name: customer.name ?? null,
+            email: customer.email ?? null
+          }
+        : null,
+      items: orderItems.map((item) => ({
+        product: {
+          name: item.product?.name ?? item.name ?? 'Unknown product',
+          sku: item.product?.sku ?? item.sku ?? null
+        }
+      }))
+    };
+  });
 }
 
-async function fetchProductsReport() {
-  return await prisma.product.findMany({
+async function fetchProductsReport(): Promise<ProductReportData[]> {
+  const products = await prisma.product.findMany({
     include: {
       category: {
         select: { name: true }
@@ -167,15 +240,28 @@ async function fetchProductsReport() {
       }
     }
   });
+
+  return products.map((product) => {
+    const rawProduct = product as unknown as LegacyProductRecord;
+    return {
+      id: rawProduct.id,
+      name: rawProduct.name,
+      sku: rawProduct.sku ?? null,
+      price: Number(rawProduct.price ?? 0),
+      active: rawProduct.active ?? true,
+      category: { name: rawProduct.category?.name ?? 'Uncategorized' },
+      _count: { orderItems: rawProduct._count?.orderItems ?? 0 }
+    };
+  });
 }
 
 async function fetchRevenueReport(dateRange?: { start: string; end: string }): Promise<RevenueReportData[]> {
-  const where: Parameters<typeof prisma.order.findMany>[0]['where'] = {
+  const where: Prisma.OrderWhereInput = {
     status: {
-      in: ['CONFIRMED', 'IN_PRODUCTION', 'DELIVERED']
+      in: [OrderStatus.IN_PRODUCTION, OrderStatus.READY_FOR_DELIVERY, OrderStatus.DELIVERED]
     }
   };
-  
+
   if (dateRange) {
     where.createdAt = {
       gte: new Date(dateRange.start),
@@ -183,21 +269,32 @@ async function fetchRevenueReport(dateRange?: { start: string; end: string }): P
     };
   }
 
-  return await prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where,
     select: {
       id: true,
-      total: true,
+      totalPrice: true,
       createdAt: true,
       status: true,
       customerName: true
     },
     orderBy: { createdAt: 'desc' }
   });
+
+  return orders.map((order) => {
+    const rawOrder = order as unknown as LegacyOrderRecord;
+    return {
+      id: rawOrder.id,
+      totalPrice: Number(rawOrder.totalPrice ?? rawOrder.total ?? 0),
+      createdAt: rawOrder.createdAt,
+      status: rawOrder.status,
+      customerName: rawOrder.customerName ?? rawOrder.customer?.name ?? null
+    };
+  });
 }
 
-async function fetchCustomersReport() {
-  return await prisma.user.findMany({
+async function fetchCustomersReport(): Promise<CustomerReportData[]> {
+  const users = await prisma.user.findMany({
     where: {
       role: 'VIEWER'
     },
@@ -211,25 +308,32 @@ async function fetchCustomersReport() {
       }
     }
   });
+
+  return users.map((user) => ({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    createdAt: user.createdAt,
+    _count: { orders: user._count.orders }
+  }));
 }
 
 function convertToCSV(data: Record<string, unknown>[]): string {
   if (data.length === 0) return '';
 
-  // Get headers from first object
   const headers = Object.keys(data[0]);
   const csvHeaders = headers.join(',');
 
-  // Convert rows
-  const csvRows = data.map(row => {
-    return headers.map(header => {
-      const value = row[header];
-      // Escape commas and quotes
-      if (typeof value === 'string' && (value.includes(',') || value.includes('"'))) {
-        return `"${value.replace(/"/g, '""')}"`;
-      }
-      return value;
-    }).join(',');
+  const csvRows = data.map((row) => {
+    return headers
+      .map((header) => {
+        const value = row[header];
+        if (typeof value === 'string' && (value.includes(',') || value.includes('"'))) {
+          return `"${value.replace(/"/g, '""')}"`;
+        }
+        return String(value ?? '');
+      })
+      .join(',');
   });
 
   return [csvHeaders, ...csvRows].join('\n');

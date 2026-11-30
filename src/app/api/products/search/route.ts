@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
@@ -17,24 +18,27 @@ export async function GET(request: NextRequest) {
     logger.info('API:Search', 'Product search', { query, categoryId, minPrice, maxPrice });
 
     // Build where clause
-    const where: Parameters<typeof prisma.product.findMany>[0]['where'] = {
+    const andFilters: Prisma.ProductWhereInput[] = [];
+
+    const where: Prisma.ProductWhereInput = {
       AND: []
     };
 
     // Text search
     if (query) {
-      where.AND.push({
+      andFilters.push({
         OR: [
           { name: { contains: query, mode: 'insensitive' } },
           { description: { contains: query, mode: 'insensitive' } },
-          { tags: { has: query } }
+          { slug: { contains: query, mode: 'insensitive' } },
+          { sku: { contains: query, mode: 'insensitive' } }
         ]
       });
     }
 
     // Category filter
     if (categoryId) {
-      where.AND.push({ categoryId });
+      andFilters.push({ categoryId });
     }
 
     // Price range
@@ -42,16 +46,24 @@ export async function GET(request: NextRequest) {
       const priceFilter: { gte?: number; lte?: number } = {};
       if (minPrice) priceFilter.gte = parseFloat(minPrice);
       if (maxPrice) priceFilter.lte = parseFloat(maxPrice);
-      where.AND.push({ price: priceFilter });
+      andFilters.push({ price: priceFilter });
     }
 
     // Stock filter
     if (inStock === 'true') {
-      where.AND.push({ stock: { gt: 0 } });
+      andFilters.push({
+        variants: {
+          some: {
+            stock: { gt: 0 },
+          },
+        },
+      });
     }
 
+    where.AND = andFilters;
+
     // Remove empty AND if no filters
-    if (where.AND.length === 0) {
+    if (andFilters.length === 0) {
       delete where.AND;
     }
 

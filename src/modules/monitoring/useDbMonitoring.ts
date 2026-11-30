@@ -12,7 +12,7 @@
  * - Query performance profiling
  */
 
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { getLogger, LogCategory } from './useLogger';
 import { getMetrics } from './useMetrics';
 
@@ -78,10 +78,10 @@ class DatabaseMonitor {
     });
 
     // Monitor queries
-    prisma.$on('query' as unknown, async (e: unknown) => {
-      const duration = e.duration;
-      const query = e.query;
-      const params = e.params;
+    prisma.$on('query', async (event: Prisma.QueryEvent) => {
+      const duration = Number(event.duration ?? 0);
+      const query = typeof event.query === 'string' ? event.query : 'unknown';
+      const params = event.params;
 
       this.totalQueryCount++;
 
@@ -95,7 +95,7 @@ class DatabaseMonitor {
       };
 
       this.queryStats.push(stats);
-      
+
       // Keep only recent queries
       if (this.queryStats.length > this.MAX_QUERY_HISTORY) {
         this.queryStats = this.queryStats.slice(-this.MAX_QUERY_HISTORY);
@@ -122,23 +122,25 @@ class DatabaseMonitor {
     });
 
     // Monitor errors
-    prisma.$on('error' as unknown, async (e: unknown) => {
+    prisma.$on('error', async (event: Prisma.LogEvent) => {
       this.errorCount++;
-      
+
+      const message = typeof event.message === 'string' ? event.message : 'Database error occurred';
       await this.logger.error(
         LogCategory.DATABASE,
         'Database error occurred',
-        new Error(e.message),
-        { target: e.target, timestamp: e.timestamp }
+        new Error(message),
+        { target: event.target, timestamp: event.timestamp }
       );
     });
 
     // Monitor warnings
-    prisma.$on('warn' as unknown, async (e: unknown) => {
+    prisma.$on('warn', async (event: Prisma.LogEvent) => {
+      const message = typeof event.message === 'string' ? event.message : 'Database warning';
       await this.logger.warning(
         LogCategory.DATABASE,
         'Database warning',
-        { message: e.message, timestamp: e.timestamp }
+        { message, timestamp: event.timestamp }
       );
     });
 
@@ -279,16 +281,17 @@ class DatabaseMonitor {
         await this.logger.warning(
           LogCategory.DATABASE,
           `Database health is ${status}`,
-          health
+          { ...health }
         );
       }
 
       return health;
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       await this.logger.error(
         LogCategory.DATABASE,
         'Failed to check database health',
-        error as Error
+        err
       );
 
       return {
@@ -334,11 +337,12 @@ class DatabaseMonitor {
         unusedIndexes: unusedIndexes.map(i => i.indexname),
         missingIndexes: [...new Set(missingIndexes)], // Remove duplicates
       };
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       await this.logger.error(
         LogCategory.DATABASE,
         'Failed to analyze index efficiency',
-        error as Error
+        err
       );
       return { unusedIndexes: [], missingIndexes: [] };
     }
@@ -385,11 +389,12 @@ class DatabaseMonitor {
       }
 
       return deadlocks;
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       await this.logger.error(
         LogCategory.DATABASE,
         'Failed to detect deadlocks',
-        error as Error
+        err
       );
       return [];
     }
@@ -431,11 +436,12 @@ class DatabaseMonitor {
         totalSize: result[0]?.size || '0',
         tablesSizes: tables,
       };
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       await this.logger.error(
         LogCategory.DATABASE,
         'Failed to get database size',
-        error as Error
+        err
       );
       return { totalSize: '0', tablesSizes: [] };
     }

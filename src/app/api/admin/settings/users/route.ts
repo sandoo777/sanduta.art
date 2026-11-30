@@ -40,7 +40,7 @@ export async function GET(_request: NextRequest) {
 }
 
 // POST /api/admin/settings/users - Create new user
-export async function POST(_request: NextRequest) {
+export async function POST(request: NextRequest) {
   const { user, error } = await requireRole(["ADMIN", "MANAGER"]);
   
   if (error) {

@@ -1,8 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { OrderStatus, Prisma } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 import ExcelJS from 'exceljs';
+
+type ReportData = SalesReportData | OrderReportRow[] | ProductReportRow[] | InventoryReportRow[] | OperatorReportRow[];
+
+function isSalesReportData(value: ReportData): value is SalesReportData {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && 'summary' in value && 'rows' in value;
+}
+
+function toReportRows(value: ReportData): Record<string, unknown>[] {
+  if (isSalesReportData(value)) {
+    return value.rows as unknown as Record<string, unknown>[];
+  }
+
+  return value as unknown as Record<string, unknown>[];
+}
+
+function toReportSummary(value: ReportData): Record<string, string | number> | undefined {
+  if (!isSalesReportData(value)) {
+    return undefined;
+  }
+
+  return value.summary as Record<string, string | number>;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,10 +45,9 @@ export async function POST(request: NextRequest) {
       format
     });
 
-    let data: SalesReportData | OrderReportRow[] | ProductReportRow[] | InventoryReportRow[] | OperatorReportRow[];
+    let data: ReportData;
     let filename = '';
 
-    // Fetch data based on report type
     switch (reportType) {
       case 'sales':
         data = await getSalesReport(dateRange, filters);
@@ -51,27 +73,30 @@ export async function POST(request: NextRequest) {
         return createErrorResponse('Invalid report type', 400);
     }
 
-    // Export in requested format
     if (format === 'excel') {
       const buffer = await generateExcel(reportType, data);
-      return new NextResponse(buffer, {
+      return new NextResponse(Uint8Array.from(buffer), {
         status: 200,
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}.xlsx"`
         }
       });
-    } else if (format === 'pdf') {
+    }
+
+    if (format === 'pdf') {
       const buffer = await generateReportPDF(reportType, data);
-      return new NextResponse(buffer, {
+      return new NextResponse(Uint8Array.from(buffer), {
         status: 200,
         headers: {
           'Content-Type': 'application/pdf',
           'Content-Disposition': `attachment; filename="${filename}.pdf"`
         }
       });
-    } else if (format === 'csv') {
-      const csv = convertToCSV(data.rows || data);
+    }
+
+    if (format === 'csv') {
+      const csv = convertToCSV(toReportRows(data));
       return new NextResponse(csv, {
         status: 200,
         headers: {
@@ -79,16 +104,14 @@ export async function POST(request: NextRequest) {
           'Content-Disposition': `attachment; filename="${filename}.csv"`
         }
       });
-    } else {
-      return createErrorResponse('Invalid format', 400);
     }
+
+    return createErrorResponse('Invalid format', 400);
   } catch (error) {
     logApiError('API:ReportsExport', error);
     return createErrorResponse('Failed to export report', 500);
   }
 }
-
-// Helper functions
 
 interface ReportFilters {
   status?: string;
@@ -162,9 +185,37 @@ interface OperatorReportRow {
   assignedOrders: number;
 }
 
+interface LegacyOrderItem {
+  product?: {
+    name?: string | null;
+    sku?: string | null;
+  } | null;
+  name?: string | null;
+  sku?: string | null;
+}
+
+interface LegacyOrderRecord {
+  id: string;
+  orderNumber?: string | null;
+  totalPrice?: number | string | null;
+  total?: number | string | null;
+  status: string;
+  paymentStatus?: string | null;
+  deliveryStatus?: string | null;
+  createdAt: Date;
+  customer?: {
+    name?: string | null;
+    email?: string | null;
+  } | null;
+  customerName?: string | null;
+  customerEmail?: string | null;
+  orderItems?: LegacyOrderItem[];
+  items?: LegacyOrderItem[];
+}
+
 async function getSalesReport(dateRange?: { start: string; end: string }, _filters?: ReportFilters): Promise<SalesReportData> {
-  const where: Parameters<typeof prisma.order.findMany>[0]['where'] = {
-    status: { in: ['IN_PRODUCTION', 'DELIVERED'] }
+  const where: Prisma.OrderWhereInput = {
+    status: { in: [OrderStatus.IN_PRODUCTION, OrderStatus.READY_FOR_DELIVERY, OrderStatus.DELIVERED] }
   };
 
   if (dateRange) {
@@ -177,8 +228,7 @@ async function getSalesReport(dateRange?: { start: string; end: string }, _filte
   const orders = await prisma.order.findMany({
     where,
     include: {
-      customer: { select: { name: true, email: true } },
-      items: {
+      orderItems: {
         include: {
           product: { select: { name: true, sku: true } }
         }
@@ -187,32 +237,42 @@ async function getSalesReport(dateRange?: { start: string; end: string }, _filte
     orderBy: { createdAt: 'desc' }
   });
 
-  const totalRevenue = orders.reduce((sum, o) => sum + Number(o.totalPrice), 0);
-  const totalOrders = orders.length;
-  const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+  const totalRevenue = orders.reduce((sum, order) => {
+    const rawOrder = order as unknown as LegacyOrderRecord;
+    return sum + Number(rawOrder.totalPrice ?? rawOrder.total ?? 0);
+  }, 0);
 
   return {
     summary: {
       totalRevenue,
-      totalOrders,
-      averageOrderValue,
+      totalOrders: orders.length,
+      averageOrderValue: orders.length > 0 ? totalRevenue / orders.length : 0,
       period: dateRange ? `${dateRange.start} - ${dateRange.end}` : 'All time'
     },
-    rows: orders.map(o => ({
-      orderNumber: o.orderNumber || o.id,
-      customerName: o.customer?.name || o.customerName,
-      customerEmail: o.customer?.email || o.customerEmail,
-      totalPrice: Number(o.totalPrice),
-      status: o.status,
-      paymentStatus: o.paymentStatus,
-      createdAt: o.createdAt,
-      itemsCount: o.items.length
-    }))
+    rows: orders.map((order) => {
+      const rawOrder = order as unknown as LegacyOrderRecord;
+      const orderItems = Array.isArray(rawOrder.orderItems)
+        ? rawOrder.orderItems
+        : Array.isArray(rawOrder.items)
+          ? rawOrder.items
+          : [];
+
+      return {
+        orderNumber: rawOrder.orderNumber || rawOrder.id,
+        customerName: rawOrder.customerName ?? rawOrder.customer?.name ?? null,
+        customerEmail: rawOrder.customerEmail ?? rawOrder.customer?.email ?? null,
+        totalPrice: Number(rawOrder.totalPrice ?? rawOrder.total ?? 0),
+        status: rawOrder.status,
+        paymentStatus: rawOrder.paymentStatus ?? 'UNKNOWN',
+        createdAt: rawOrder.createdAt,
+        itemsCount: orderItems.length
+      };
+    })
   };
 }
 
 async function getOrdersReport(dateRange?: { start: string; end: string }, filters?: ReportFilters): Promise<OrderReportRow[]> {
-  const where: Parameters<typeof prisma.order.findMany>[0]['where'] = {};
+  const where: Prisma.OrderWhereInput = {};
 
   if (dateRange) {
     where.createdAt = {
@@ -222,14 +282,19 @@ async function getOrdersReport(dateRange?: { start: string; end: string }, filte
   }
 
   if (filters?.status) {
-    where.status = filters.status;
+    const normalizedStatus = Object.values(OrderStatus).includes(filters.status as OrderStatus)
+      ? (filters.status as OrderStatus)
+      : null;
+
+    if (normalizedStatus) {
+      where.status = { in: [normalizedStatus] };
+    }
   }
 
   const orders = await prisma.order.findMany({
     where,
     include: {
-      customer: { select: { name: true, email: true } },
-      items: {
+      orderItems: {
         include: {
           product: { select: { name: true } }
         }
@@ -238,21 +303,30 @@ async function getOrdersReport(dateRange?: { start: string; end: string }, filte
     orderBy: { createdAt: 'desc' }
   });
 
-  return orders.map(o => ({
-    orderNumber: o.orderNumber || o.id,
-    customerName: o.customer?.name || o.customerName,
-    customerEmail: o.customer?.email || o.customerEmail,
-    totalPrice: Number(o.totalPrice),
-    status: o.status,
-    paymentStatus: o.paymentStatus,
-    deliveryStatus: o.deliveryStatus,
-    createdAt: o.createdAt,
-    items: o.items.map(i => i.product.name).join(', ')
-  }));
+  return orders.map((order) => {
+    const rawOrder = order as unknown as LegacyOrderRecord;
+    const orderItems = Array.isArray(rawOrder.orderItems)
+      ? rawOrder.orderItems
+      : Array.isArray(rawOrder.items)
+        ? rawOrder.items
+        : [];
+
+    return {
+      orderNumber: rawOrder.orderNumber || rawOrder.id,
+      customerName: rawOrder.customerName ?? rawOrder.customer?.name ?? null,
+      customerEmail: rawOrder.customerEmail ?? rawOrder.customer?.email ?? null,
+      totalPrice: Number(rawOrder.totalPrice ?? rawOrder.total ?? 0),
+      status: rawOrder.status,
+      paymentStatus: rawOrder.paymentStatus ?? 'UNKNOWN',
+      deliveryStatus: rawOrder.deliveryStatus ?? null,
+      createdAt: rawOrder.createdAt,
+      items: orderItems.map((item) => item.product?.name ?? item.name ?? 'Unknown product').join(', ')
+    };
+  });
 }
 
 async function getProductsReport(filters?: ReportFilters): Promise<ProductReportRow[]> {
-  const where: Parameters<typeof prisma.product.findMany>[0]['where'] = {};
+  const where: { categoryId?: string; active?: boolean } = {};
 
   if (filters?.categoryId) {
     where.categoryId = filters.categoryId;
@@ -271,19 +345,19 @@ async function getProductsReport(filters?: ReportFilters): Promise<ProductReport
     orderBy: { createdAt: 'desc' }
   });
 
-  return products.map(p => ({
-    name: p.name,
-    sku: p.sku,
-    category: p.category.name,
-    price: Number(p.price),
-    active: p.active,
-    totalOrders: p._count.orderItems,
-    createdAt: p.createdAt
+  return products.map((product) => ({
+    name: product.name,
+    sku: product.sku,
+    category: product.category.name,
+    price: Number(product.price),
+    active: product.active,
+    totalOrders: product._count.orderItems,
+    createdAt: product.createdAt
   }));
 }
 
 async function getInventoryReport(filters?: ReportFilters): Promise<InventoryReportRow[]> {
-  const where: Parameters<typeof prisma.material.findMany>[0]['where'] = {};
+  const where: { stock?: { lte: number }; name?: { contains?: string } } = {};
 
   if (filters?.lowStock) {
     where.stock = { lte: filters.threshold || 10 };
@@ -294,33 +368,33 @@ async function getInventoryReport(filters?: ReportFilters): Promise<InventoryRep
     orderBy: { name: 'asc' }
   });
 
-  return materials.map(m => ({
-    name: m.name,
-    sku: m.sku,
-    stock: m.stock,
-    minStock: m.minStock,
-    unit: m.unit,
-    costPerUnit: Number(m.costPerUnit),
-    totalValue: m.stock * Number(m.costPerUnit),
-    status: m.stock === 0 ? 'OUT_OF_STOCK' : m.stock <= m.minStock ? 'LOW_STOCK' : 'IN_STOCK'
+  return materials.map((material) => ({
+    name: material.name,
+    sku: material.sku,
+    stock: material.stock,
+    minStock: material.minStock,
+    unit: material.unit,
+    costPerUnit: Number(material.purchasePrice ?? 0),
+    totalValue: material.stock * Number(material.purchasePrice ?? 0),
+    status: material.stock === 0 ? 'OUT_OF_STOCK' : material.stock <= material.minStock ? 'LOW_STOCK' : 'IN_STOCK'
   }));
 }
 
 async function getOperatorsReport(dateRange?: { start: string; end: string }): Promise<OperatorReportRow[]> {
-  const where: Parameters<typeof prisma.user.findMany>[0]['where'] = {
-    role: { in: ['OPERATOR', 'MANAGER'] }
-  };
-
   const users = await prisma.user.findMany({
-    where,
+    where: {
+      role: { in: ['OPERATOR', 'MANAGER'] }
+    },
     include: {
       productionJobs: {
-        where: dateRange ? {
-          createdAt: {
-            gte: new Date(dateRange.start),
-            lte: new Date(dateRange.end)
-          }
-        } : {},
+        where: dateRange
+          ? {
+              createdAt: {
+                gte: new Date(dateRange.start),
+                lte: new Date(dateRange.end)
+              }
+            }
+          : undefined,
         select: {
           id: true,
           status: true,
@@ -337,32 +411,32 @@ async function getOperatorsReport(dateRange?: { start: string; end: string }): P
     }
   });
 
-  return users.map(u => {
-    const completedJobs = u.productionJobs.filter(j => j.status === 'COMPLETED').length;
-    const totalJobs = u.productionJobs.length;
+  return users.map((user) => {
+    const completedJobs = user.productionJobs.filter((job) => job.status === 'COMPLETED').length;
+    const totalJobs = user.productionJobs.length;
     const efficiency = totalJobs > 0 ? (completedJobs / totalJobs) * 100 : 0;
 
     return {
-      name: u.name,
-      email: u.email,
-      role: u.role,
+      name: user.name,
+      email: user.email,
+      role: user.role,
       totalJobs,
       completedJobs,
       efficiency: Math.round(efficiency),
-      assignedOrders: u._count.assignedOrders
+      assignedOrders: user._count.assignedOrders
     };
   });
 }
 
-async function generateExcel(reportType: string, data: SalesReportData | OrderReportRow[] | ProductReportRow[] | InventoryReportRow[] | OperatorReportRow[]): Promise<Buffer> {
+async function generateExcel(reportType: string, data: ReportData): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet(reportType.charAt(0).toUpperCase() + reportType.slice(1));
 
-  // Define columns based on report type
+  const rows = toReportRows(data);
+  const summary = toReportSummary(data);
   let columns: ExcelJS.Column[] = [];
-  let rows: Record<string, unknown>[] = [];
 
-  if (reportType === 'sales' && data.rows) {
+  if (reportType === 'sales' && isSalesReportData(data)) {
     columns = [
       { header: 'Order Number', key: 'orderNumber', width: 20 },
       { header: 'Customer', key: 'customerName', width: 25 },
@@ -371,28 +445,21 @@ async function generateExcel(reportType: string, data: SalesReportData | OrderRe
       { header: 'Status', key: 'status', width: 20 },
       { header: 'Payment', key: 'paymentStatus', width: 15 },
       { header: 'Date', key: 'createdAt', width: 20 }
-    ];
-    rows = data.rows;
-  } else if (Array.isArray(data)) {
-    // Generic handling for array data
-    if (data.length > 0) {
-      columns = Object.keys(data[0]).map(key => ({
-        header: key.charAt(0).toUpperCase() + key.slice(1).replace(/([A-Z])/g, ' $1'),
-        key,
-        width: 20
-      }));
-    }
-    rows = data;
+    ] as ExcelJS.Column[];
+  } else if (rows.length > 0) {
+    columns = Object.keys(rows[0]).map((key) => ({
+      header: key.charAt(0).toUpperCase() + key.slice(1).replace(/([A-Z])/g, ' $1'),
+      key,
+      width: 20
+    })) as ExcelJS.Column[];
   }
 
   worksheet.columns = columns;
 
-  // Add rows
-  rows.forEach(row => {
+  rows.forEach((row) => {
     worksheet.addRow(row);
   });
 
-  // Style header
   worksheet.getRow(1).font = { bold: true };
   worksheet.getRow(1).fill = {
     type: 'pattern',
@@ -400,50 +467,47 @@ async function generateExcel(reportType: string, data: SalesReportData | OrderRe
     fgColor: { argb: 'FF6366F1' }
   };
 
-  // Add summary if available
-  if (data.summary) {
+  if (summary) {
     worksheet.addRow([]);
     worksheet.addRow(['Summary']);
-    Object.entries(data.summary).forEach(([key, value]) => {
+    Object.entries(summary).forEach(([key, value]) => {
       worksheet.addRow([key, value]);
     });
   }
 
-  return await workbook.xlsx.writeBuffer() as Buffer;
+  const workbookBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(workbookBuffer);
 }
 
-async function generateReportPDF(reportType: string, data: SalesReportData | OrderReportRow[] | ProductReportRow[] | InventoryReportRow[] | OperatorReportRow[]): Promise<Buffer> {
-  // Reuse invoice generator structure for reports
+async function generateReportPDF(reportType: string, data: ReportData): Promise<Buffer> {
   const { default: PDFDocument } = await import('pdfkit');
   const doc = new PDFDocument({ margin: 50 });
-
   const buffers: Buffer[] = [];
-  doc.on('data', buffers.push.bind(buffers));
+  doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  // Header
   doc.fontSize(20).text(reportType.toUpperCase() + ' REPORT', { align: 'center' });
   doc.moveDown();
   doc.fontSize(10).text(`Generated: ${new Date().toLocaleDateString()}`);
   doc.moveDown();
 
-  // Summary
-  if (data.summary) {
+  const summary = toReportSummary(data);
+  if (summary) {
     doc.fontSize(14).text('Summary', { underline: true });
     doc.moveDown(0.5);
-    Object.entries(data.summary).forEach(([key, value]) => {
+    Object.entries(summary).forEach(([key, value]) => {
       doc.fontSize(10).text(`${key}: ${value}`);
     });
     doc.moveDown();
   }
 
-  // Data table (simplified)
-  const rows = data.rows || data;
-  if (Array.isArray(rows) && rows.length > 0) {
+  const rows = toReportRows(data);
+  if (rows.length > 0) {
     doc.fontSize(12).text('Details', { underline: true });
     doc.moveDown(0.5);
 
-    rows.slice(0, 50).forEach((row: Record<string, unknown>, index: number) => {
-      doc.fontSize(8).text(`${index + 1}. ${JSON.stringify(row).substring(0, 100)}...`);
+    rows.slice(0, 50).forEach((row, index) => {
+      const rowText = JSON.stringify(row).substring(0, 100);
+      doc.fontSize(8).text(`${index + 1}. ${rowText}...`);
     });
   }
 
@@ -454,20 +518,22 @@ async function generateReportPDF(reportType: string, data: SalesReportData | Ord
   });
 }
 
-function convertToCSV(data: Record<string, unknown>[]): string {
+function convertToCSV<T extends Record<string, unknown>>(data: T[]): string {
   if (data.length === 0) return '';
 
   const headers = Object.keys(data[0]);
   const csvHeaders = headers.join(',');
 
-  const csvRows = data.map(row => {
-    return headers.map(header => {
-      const value = row[header];
-      if (typeof value === 'string' && (value.includes(',') || value.includes('"'))) {
-        return `"${value.replace(/"/g, '""')}"`;
-      }
-      return value;
-    }).join(',');
+  const csvRows = data.map((row) => {
+    return headers
+      .map((header) => {
+        const value = row[header];
+        if (typeof value === 'string' && (value.includes(',') || value.includes('"'))) {
+          return `"${value.replace(/"/g, '""')}"`;
+        }
+        return String(value ?? '');
+      })
+      .join(',');
   });
 
   return [csvHeaders, ...csvRows].join('\n');

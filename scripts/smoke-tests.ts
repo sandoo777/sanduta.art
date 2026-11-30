@@ -53,7 +53,7 @@ async function fetchWithTimeout(url: string, timeout: number = TIMEOUT): Promise
     const response = await fetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
     return response;
-  } catch (_error) {
+  } catch (error) {
     clearTimeout(timeoutId);
     throw error;
   }
@@ -275,7 +275,7 @@ async function runSmokeTests(): Promise<SmokeTestReport> {
           duration,
         });
       }
-    } catch (_error) {
+    } catch (error) {
       const endTime = performance.now();
       const duration = Math.round(endTime - startTime);
       
@@ -378,7 +378,7 @@ async function main() {
     }
     
     process.exit(0);
-  } catch (_error) {
+  } catch (error) {
     console.error('Fatal error:', error);
     process.exit(1);
   }

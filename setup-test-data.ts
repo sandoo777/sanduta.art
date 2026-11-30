@@ -30,9 +30,9 @@ async function main() {
         name: 'Test PVC White 3mm',
         categoryId: category.id,
         unit: 'm2',
-        pricePerSqm: 25,
         stock: 100,
         active: true,
+        purchasePrice: 25,
       },
     });
     console.log('✓ Material created:', material1.name);
@@ -45,9 +45,9 @@ async function main() {
         name: 'Test UV Ink Cyan',
         categoryId: category.id,
         unit: 'ml',
-        pricePerUnit: 0.15,
         stock: 5000,
         active: true,
+        purchasePrice: 0.15,
       },
     });
     console.log('✓ Material created:', material2.name);

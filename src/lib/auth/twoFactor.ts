@@ -118,7 +118,7 @@ export class TwoFactorAuth {
       where: { id: userId },
       data: {
         twoFactorSecret: secret,
-        twoFactorBackupCodes: hashedBackupCodes,
+        backupCodes: hashedBackupCodes,
         twoFactorEnabled: false, // User trebuie să confirme cu un token valid
       },
     });
@@ -171,7 +171,7 @@ export class TwoFactorAuth {
       where: { id: userId },
       data: {
         twoFactorEnabled: true,
-        twoFactorVerifiedAt: new Date(),
+        updatedAt: new Date(),
       },
     });
     
@@ -191,7 +191,7 @@ export class TwoFactorAuth {
       select: {
         twoFactorSecret: true,
         twoFactorEnabled: true,
-        twoFactorBackupCodes: true,
+        backupCodes: true,
       },
     });
     
@@ -216,7 +216,7 @@ export class TwoFactorAuth {
         // Update last used
         await prisma.user.update({
           where: { id: userId },
-          data: { twoFactorLastUsedAt: new Date() },
+          data: { updatedAt: new Date() },
         });
         
         return { success: true };
@@ -225,7 +225,7 @@ export class TwoFactorAuth {
     
     // Check if it's a backup code (8 characters)
     if (/^[A-Z0-9]{8}$/i.test(cleanToken)) {
-      const backupCodes = user.twoFactorBackupCodes || [];
+      const backupCodes = user.backupCodes || [];
       
       // Try to match against hashed backup codes
       for (let i = 0; i < backupCodes.length; i++) {
@@ -241,8 +241,8 @@ export class TwoFactorAuth {
           await prisma.user.update({
             where: { id: userId },
             data: {
-              twoFactorBackupCodes: updatedCodes,
-              twoFactorLastUsedAt: new Date(),
+              backupCodes: updatedCodes,
+              updatedAt: new Date(),
             },
           });
           
@@ -275,8 +275,8 @@ export class TwoFactorAuth {
       data: {
         twoFactorEnabled: false,
         twoFactorSecret: null,
-        twoFactorBackupCodes: [],
-        twoFactorVerifiedAt: null,
+        backupCodes: [],
+        updatedAt: new Date(),
       },
     });
   }
@@ -307,7 +307,7 @@ export class TwoFactorAuth {
     // Update database
     await prisma.user.update({
       where: { id: userId },
-      data: { twoFactorBackupCodes: hashedBackupCodes },
+      data: { backupCodes: hashedBackupCodes },
     });
     
     return backupCodes;
@@ -324,8 +324,8 @@ export class TwoFactorAuth {
       where: { id: userId },
       select: {
         twoFactorEnabled: true,
-        twoFactorBackupCodes: true,
-        twoFactorLastUsedAt: true,
+        backupCodes: true,
+        updatedAt: true,
       },
     });
     
@@ -335,8 +335,8 @@ export class TwoFactorAuth {
     
     return {
       enabled: user.twoFactorEnabled || false,
-      backupCodesRemaining: user.twoFactorBackupCodes?.length || 0,
-      lastUsedAt: user.twoFactorLastUsedAt,
+      backupCodesRemaining: user.backupCodes?.length || 0,
+      lastUsedAt: user.updatedAt ?? null,
     };
   }
   

@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+import { useFormContext } from 'react-hook-form';
+import { FormFieldContext } from './FormField';
 
 interface FormMessageProps {
   error?: string;
@@ -13,7 +15,12 @@ export function FormMessage({
   className = '',
   type = 'error',
 }: FormMessageProps) {
-  if (!error) return null;
+  const formContext = useFormContext();
+  const fieldContext = React.useContext(FormFieldContext);
+  const resolvedError = error ?? fieldContext.error ??
+    (fieldContext.name && formContext.formState.errors[fieldContext.name]?.message as string | undefined);
+
+  if (!resolvedError) return null;
 
   const typeStyles = {
     error: 'text-red-600 bg-red-50 border-red-200',
@@ -26,7 +33,7 @@ export function FormMessage({
       className={`text-sm mt-1 ${typeStyles[type]} ${className}`}
       role="alert"
     >
-      {error}
+      {resolvedError}
     </p>
   );
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withRole } from "@/lib/auth-middleware";
 import { UserRole } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { rateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { validateInput, sanitizeString } from "@/lib/validation";
 import { logAuditAction, AUDIT_ACTIONS } from "@/lib/audit-log";
@@ -45,7 +46,7 @@ export const GET = withRole(
     const skip = (page - 1) * limit;
 
     // Construiește filtrul de căutare
-    const where: Parameters<typeof prisma.customer.findMany>[0]['where'] = {};
+    const where: Prisma.CustomerWhereInput = {};
 
     if (search) {
       where.OR = [
@@ -56,7 +57,7 @@ export const GET = withRole(
       ];
     }
 
-    if (source && ["ONLINE", "OFFLINE"].includes(source)) {
+    if (source === "ONLINE" || source === "OFFLINE") {
       where.source = source;
     }
 

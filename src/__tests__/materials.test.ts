@@ -20,8 +20,35 @@ describeMaterials("Materials & Inventory Backend", () => {
   let testMaterial: Material | null = null;
   let testJob: ProductionJob | null = null;
   let testOrder: Order | null = null;
+  let materialCategoryId: string;
+
+  const requireMaterial = () => {
+    expect(testMaterial).not.toBeNull();
+    return testMaterial!;
+  };
+
+  const requireJob = () => {
+    expect(testJob).not.toBeNull();
+    return testJob!;
+  };
 
   beforeAll(async () => {
+    const category = await prisma.materialCategory.upsert({
+      where: { name: "Test Materials" },
+      update: {},
+      create: {
+        name: "Test Materials",
+        active: true,
+        requiresThickness: false,
+        requiresDensity: false,
+        requiresPricePerSqm: false,
+        requiresPricePerMeter: false,
+        requiresPricePerUnit: false,
+        requiresWastePercent: false,
+      },
+    });
+    materialCategoryId = category.id;
+
     // Create test order and job for consumption tests
     testOrder = await prisma.order.create({
       data: {
@@ -66,21 +93,24 @@ describeMaterials("Materials & Inventory Backend", () => {
       testMaterial = await prisma.material.create({
         data: {
           name: "Test Material",
+          category: { connect: { id: materialCategoryId } },
           sku: "TEST-MAT-001",
           unit: "kg",
           stock: 100,
           minStock: 20,
-          costPerUnit: 15.5,
+          purchasePrice: 15.5,
+          salePrice: 18.5,
           notes: "Test material for unit testing",
         },
       });
 
+      const material = requireMaterial();
       expect(testMaterial).toBeDefined();
-      expect(testMaterial.name).toBe("Test Material");
-      expect(testMaterial.sku).toBe("TEST-MAT-001");
-      expect(testMaterial.unit).toBe("kg");
-      expect(testMaterial.stock).toBe(100);
-      expect(testMaterial.minStock).toBe(20);
+      expect(material.name).toBe("Test Material");
+      expect(material.sku).toBe("TEST-MAT-001");
+      expect(material.unit).toBe("kg");
+      expect(material.stock).toBe(100);
+      expect(material.minStock).toBe(20);
     });
 
     it("should not allow duplicate SKU", async () => {
@@ -88,6 +118,7 @@ describeMaterials("Materials & Inventory Backend", () => {
         prisma.material.create({
           data: {
             name: "Another Material",
+            category: { connect: { id: materialCategoryId } },
             sku: "TEST-MAT-001", // Duplicate SKU
             unit: "pcs",
             stock: 50,
@@ -99,8 +130,9 @@ describeMaterials("Materials & Inventory Backend", () => {
 
   describe("Test 2: Update Material", () => {
     it("should update material successfully", async () => {
+      const material = requireMaterial();
       const updated = await prisma.material.update({
-        where: { id: testMaterial.id },
+        where: { id: material.id },
         data: {
           name: "Updated Test Material",
           stock: 150,
@@ -115,8 +147,9 @@ describeMaterials("Materials & Inventory Backend", () => {
     });
 
     it("should update SKU if unique", async () => {
+      const material = requireMaterial();
       const updated = await prisma.material.update({
-        where: { id: testMaterial.id },
+        where: { id: material.id },
         data: {
           sku: "TEST-MAT-001-UPDATED",
         },
@@ -130,16 +163,18 @@ describeMaterials("Materials & Inventory Backend", () => {
   describe("Test 3: Delete Material", () => {
     it("should not delete material with consumption", async () => {
       // Create consumption first
+      const material = requireMaterial();
+      const job = requireJob();
       await prisma.materialUsage.create({
         data: {
-          materialId: testMaterial.id,
-          jobId: testJob.id,
+          materialId: material.id,
+          jobId: job.id,
           quantity: 10,
         },
       });
 
       const consumptionCount = await prisma.materialUsage.count({
-        where: { materialId: testMaterial.id },
+        where: { materialId: material.id },
       });
 
       expect(consumptionCount).toBeGreaterThan(0);
@@ -153,6 +188,7 @@ describeMaterials("Materials & Inventory Backend", () => {
       const tempMaterial = await prisma.material.create({
         data: {
           name: "Temp Material",
+          category: { connect: { id: materialCategoryId } },
           sku: "TEMP-001",
           unit: "pcs",
           stock: 50,
@@ -180,17 +216,20 @@ describeMaterials("Materials & Inventory Backend", () => {
 
   describe("Test 4: Consume Material", () => {
     it("should consume material and decrease stock", async () => {
-      const initialStock = testMaterial.stock;
+      const material = requireMaterial();
+      const initialStock = material.stock;
       const consumeQuantity = 25;
 
       // Check if we have enough stock
       expect(initialStock).toBeGreaterThanOrEqual(consumeQuantity);
 
       // Create material usage
+      const consumedMaterial = requireMaterial();
+      const job = requireJob();
       const materialUsage = await prisma.materialUsage.create({
         data: {
-          materialId: testMaterial.id,
-          jobId: testJob.id,
+          materialId: consumedMaterial.id,
+          jobId: job.id,
           quantity: consumeQuantity,
         },
       });
@@ -200,7 +239,7 @@ describeMaterials("Materials & Inventory Backend", () => {
 
       // Update stock
       const updatedMaterial = await prisma.material.update({
-        where: { id: testMaterial.id },
+        where: { id: material.id },
         data: {
           stock: initialStock - consumeQuantity,
         },
@@ -212,8 +251,9 @@ describeMaterials("Materials & Inventory Backend", () => {
 
     it("should return warning when stock is below minimum", async () => {
       // Set stock below minimum
+      const material = requireMaterial();
       const updatedMaterial = await prisma.material.update({
-        where: { id: testMaterial.id },
+        where: { id: material.id },
         data: {
           stock: 15, // Below minStock (30)
           minStock: 30,
@@ -226,7 +266,8 @@ describeMaterials("Materials & Inventory Backend", () => {
     });
 
     it("should not consume more than available stock", async () => {
-      const currentStock = testMaterial.stock;
+      const material = requireMaterial();
+      const currentStock = material.stock;
       const requestedQuantity = currentStock + 10;
 
       // This should fail in the API (checked before consumption)
@@ -238,7 +279,7 @@ describeMaterials("Materials & Inventory Backend", () => {
   describe("Test 5: Get Material with Consumption History", () => {
     it("should retrieve material with consumption and job info", async () => {
       const material = await prisma.material.findUnique({
-        where: { id: testMaterial.id },
+        where: { id: requireMaterial().id },
         include: {
           consumption: {
             include: {
@@ -299,7 +340,8 @@ describeMaterials("Materials & Inventory Backend", () => {
       });
 
       // Check that test material has metrics
-      const testMat = materialsWithMetrics.find((m) => m.id === testMaterial.id);
+      const material = requireMaterial();
+      const testMat = materialsWithMetrics.find((m) => m.id === material.id);
       expect(testMat).toBeDefined();
       expect(testMat?.lowStock).toBe(testMat!.stock < testMat!.minStock);
       expect(testMat?.totalConsumption).toBeGreaterThan(0);
@@ -307,6 +349,7 @@ describeMaterials("Materials & Inventory Backend", () => {
 
     it("should identify materials with low stock", async () => {
       const materials = await prisma.material.findMany();
+      const material = requireMaterial();
 
       const lowStockMaterials = materials.filter(
         (m) => m.stock < m.minStock
@@ -315,9 +358,9 @@ describeMaterials("Materials & Inventory Backend", () => {
       expect(lowStockMaterials).toBeDefined();
       // Our test material should be in low stock
       const isTestMaterialLowStock = lowStockMaterials.some(
-        (m) => m.id === testMaterial.id
+        (m) => m.id === material.id
       );
-      expect(isTestMaterialLowStock).toBe(testMaterial.stock < testMaterial.minStock);
+      expect(isTestMaterialLowStock).toBe(material.stock < material.minStock);
     });
   });
 
@@ -328,6 +371,7 @@ describeMaterials("Materials & Inventory Backend", () => {
         prisma.material.create({
           data: {
             name: "", // Empty name
+            category: { connect: { id: materialCategoryId } },
             unit: "kg",
           },
         })
@@ -339,11 +383,13 @@ describeMaterials("Materials & Inventory Backend", () => {
       const material = await prisma.material.create({
         data: {
           name: "Validation Test Material",
+          category: { connect: { id: materialCategoryId } },
           sku: "VAL-001",
           unit: "pcs",
           stock: 0, // Zero is valid
           minStock: 0,
-          costPerUnit: 0,
+          purchasePrice: 0,
+          salePrice: 0,
         },
       });
 
@@ -361,6 +407,7 @@ describeMaterials("Materials & Inventory Backend", () => {
       const material = await prisma.material.create({
         data: {
           name: "Transaction Test Material",
+          category: { connect: { id: materialCategoryId } },
           sku: "TRANS-001",
           unit: "kg",
           stock: 100,
@@ -370,11 +417,12 @@ describeMaterials("Materials & Inventory Backend", () => {
 
       try {
         // Perform consumption in transaction
+        const job = requireJob();
         const [materialUsage, updatedMaterial] = await prisma.$transaction([
           prisma.materialUsage.create({
             data: {
               materialId: material.id,
-              jobId: testJob.id,
+              jobId: job.id,
               quantity: 30,
             },
           }),
@@ -394,7 +442,7 @@ describeMaterials("Materials & Inventory Backend", () => {
         await prisma.material.delete({
           where: { id: material.id },
         });
-      } catch (_error) {
+      } catch (error) {
         // Clean up on error
         await prisma.materialUsage.deleteMany({
           where: { materialId: material.id },

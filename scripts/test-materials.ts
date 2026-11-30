@@ -46,14 +46,27 @@ async function runTests() {
     // TEST 1: Create Material
     console.log("Test 1: Create Material");
     try {
+      let materialCategory = await prisma.materialCategory.findFirst({
+        orderBy: { createdAt: "asc" },
+      });
+
+      if (!materialCategory) {
+        materialCategory = await prisma.materialCategory.create({
+          data: {
+            name: `Test Category ${Date.now()}`,
+            active: true,
+          },
+        });
+      }
+
       testMaterial = await prisma.material.create({
         data: {
           name: "Test Material Auto",
+          categoryId: materialCategory.id,
           sku: `TEST-MAT-${Date.now()}`,
           unit: "kg",
           stock: 100,
           minStock: 20,
-          costPerUnit: 15.5,
           notes: "Test material for automated testing",
         },
       });
@@ -65,18 +78,23 @@ async function runTests() {
         data: { id: testMaterial.id, name: testMaterial.name },
       });
       console.log("✅ PASSED: Material created\n");
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       results.push({
         test: "Create Material",
         passed: false,
-        message: (error as Error).message,
+        message: err.message,
       });
-      console.log("❌ FAILED:", (error as Error).message, "\n");
+      console.log("❌ FAILED:", err.message, "\n");
     }
 
     // TEST 2: Update Material
     console.log("Test 2: Update Material");
     try {
+      if (!testMaterial) {
+        throw new Error("Test material was not created");
+      }
+
       const updated = await prisma.material.update({
         where: { id: testMaterial.id },
         data: {
@@ -100,18 +118,23 @@ async function runTests() {
       console.log(passed ? "✅ PASSED\n" : "❌ FAILED\n");
 
       testMaterial = updated;
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       results.push({
         test: "Update Material",
         passed: false,
-        message: (error as Error).message,
+        message: err.message,
       });
-      console.log("❌ FAILED:", (error as Error).message, "\n");
+      console.log("❌ FAILED:", err.message, "\n");
     }
 
     // TEST 3: Delete Material (should fail with consumption)
     console.log("Test 3: Delete Material with Consumption");
     try {
+      if (!testMaterial) {
+        throw new Error("Test material was not created");
+      }
+
       // Create consumption first
       await prisma.materialUsage.create({
         data: {
@@ -131,18 +154,23 @@ async function runTests() {
         message: `Material has ${consumptionCount} consumption records (should not be deletable)`,
       });
       console.log(`✅ PASSED: Material has consumption (${consumptionCount} records)\n`);
-    } catch (_error) {
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       results.push({
         test: "Delete Material with Consumption",
         passed: false,
-        message: (error as Error).message,
+        message: err.message,
       });
-      console.log("❌ FAILED:", (error as Error).message, "\n");
+      console.log("❌ FAILED:", err.message, "\n");
     }
 
     // TEST 4: Consume Material
     console.log("Test 4: Consume Material");
     try {
+      if (!testMaterial) {
+        throw new Error("Test material was not created");
+      }
+
       const initialStock = testMaterial.stock;
       const consumeQuantity = 25;
 
@@ -190,7 +218,7 @@ async function runTests() {
       }
 
       testMaterial = updatedMaterial;
-    } catch (_error) {
+    } catch (error) {
       results.push({
         test: "Consume Material",
         passed: false,
@@ -202,6 +230,10 @@ async function runTests() {
     // TEST 5: Get Material with Consumption History
     console.log("Test 5: Get Material with Consumption History");
     try {
+      if (!testMaterial) {
+        throw new Error("Test material was not created");
+      }
+
       const material = await prisma.material.findUnique({
         where: { id: testMaterial.id },
         include: {
@@ -244,7 +276,7 @@ async function runTests() {
       });
 
       console.log(passed ? "✅ PASSED\n" : "❌ FAILED\n");
-    } catch (_error) {
+    } catch (error) {
       results.push({
         test: "Get Material with History",
         passed: false,
@@ -278,8 +310,8 @@ async function runTests() {
         };
       });
 
-      const testMat = materialsWithMetrics.find((m) => m.id === testMaterial.id);
-      const passed = testMat !== undefined && testMat.totalConsumption > 0;
+      const testMat = materialsWithMetrics.find((m) => m.id === testMaterial?.id);
+      const passed = !!testMaterial && testMat !== undefined && testMat.totalConsumption > 0;
 
       results.push({
         test: "List Materials with Metrics",
@@ -295,7 +327,7 @@ async function runTests() {
       });
 
       console.log(passed ? "✅ PASSED\n" : "❌ FAILED\n");
-    } catch (_error) {
+    } catch (error) {
       results.push({
         test: "List Materials with Metrics",
         passed: false,
@@ -307,6 +339,10 @@ async function runTests() {
     // TEST 7: Validation - Insufficient Stock
     console.log("Test 7: Validation - Insufficient Stock");
     try {
+      if (!testMaterial) {
+        throw new Error("Test material was not created");
+      }
+
       const currentStock = testMaterial.stock;
       const requestedQuantity = currentStock + 100;
 
@@ -322,7 +358,7 @@ async function runTests() {
       });
 
       console.log(!hasEnoughStock ? "✅ PASSED\n" : "❌ FAILED\n");
-    } catch (_error) {
+    } catch (error) {
       results.push({
         test: "Insufficient Stock Validation",
         passed: false,
@@ -355,7 +391,7 @@ async function runTests() {
     );
     console.log("═══════════════════════════════════════\n");
 
-  } catch (_error) {
+  } catch (error) {
     console.error("❌ Fatal error during testing:", error);
   } finally {
     // Cleanup
@@ -380,7 +416,7 @@ async function runTests() {
         });
       }
       console.log("✅ Cleanup completed\n");
-    } catch (_error) {
+    } catch (error) {
       console.error("⚠️  Warning: Cleanup failed:", error);
     }
 

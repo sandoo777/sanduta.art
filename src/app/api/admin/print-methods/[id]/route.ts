@@ -71,7 +71,7 @@ export async function GET(
                 name: true,
                 unit: true,
                 stock: true,
-                pricePerUnit: true,
+                salePrice: true,
               },
             },
           },
@@ -114,7 +114,7 @@ export async function GET(
         updatedAt: c.updatedAt.toISOString(),
         material: {
           ...c.material,
-          pricePerUnit: c.material.pricePerUnit ? Number(c.material.pricePerUnit) : null,
+          salePrice: c.material.salePrice ? Number(c.material.salePrice) : null,
         },
       })),
     };
@@ -142,7 +142,7 @@ export async function PUT(
 
     if (!validationResult.success) {
       return NextResponse.json(
-        { error: 'Validation failed', details: validationResult.error.errors },
+        { error: 'Validation failed', details: validationResult.error.issues },
         { status: 400 }
       );
     }
@@ -166,14 +166,11 @@ export async function PUT(
       );
     }
 
-    const resolvedType = data.type ?? existingMethod.type;
-    const resolvedName = data.name?.trim() || resolvedType;
-
     // Check name uniqueness if name is being changed
-    if (resolvedName && resolvedName !== existingMethod.name) {
+    if (data.name && data.name !== existingMethod.name) {
       const duplicate = await prisma.printMethod.findFirst({
         where: { 
-          name: resolvedName,
+          name: data.name,
           id: { not: id },
         },
       });
@@ -219,9 +216,7 @@ export async function PUT(
     // Build update data
     const updateData: Prisma.PrintMethodUpdateInput = {};
     
-    if (data.name !== undefined || data.type !== undefined) {
-      updateData.name = resolvedName;
-    }
+    if (data.name !== undefined) updateData.name = data.name;
     if (data.type !== undefined) updateData.type = data.type;
     if (data.baseCost !== undefined) updateData.baseCost = data.baseCost;
     if (data.costPerM2 !== undefined) updateData.costPerM2 = data.costPerM2;
@@ -284,7 +279,7 @@ export async function PUT(
                 name: true,
                 unit: true,
                 stock: true,
-                pricePerUnit: true,
+                salePrice: true,
               },
             },
           },
@@ -316,7 +311,7 @@ export async function PUT(
         updatedAt: c.updatedAt.toISOString(),
         material: {
           ...c.material,
-          pricePerUnit: c.material.pricePerUnit ? Number(c.material.pricePerUnit) : null,
+          salePrice: c.material.salePrice ? Number(c.material.salePrice) : null,
         },
       })),
     };

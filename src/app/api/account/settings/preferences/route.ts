@@ -3,21 +3,23 @@ import { requireAuth } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, createErrorResponse } from '@/lib/logger';
 
-export async function PUT(_req: NextRequest) {
+export async function PUT(req: NextRequest) {
   try {
     const { user, error } = await requireAuth();
     if (error) return error;
 
-    const { language, currency, timezone } = await req.json();
+    const { language } = await req.json();
 
     logger.info('API:Account', 'Updating user preferences', { userId: user.id });
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
+    await prisma.userPreferences.upsert({
+      where: { userId: user.id },
+      create: {
+        userId: user.id,
         language,
-        currency,
-        timezone,
+      },
+      update: {
+        language,
       },
     });
 

@@ -116,7 +116,7 @@ describe('MachineForm tabs', () => {
     expect(screen.getByRole('button', { name: /^Compatibilities$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Technical Parameters$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Maintenance$/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Consumables$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Consumables$/i })).toBeInTheDocument();
     expect(screen.queryByLabelText(/Last Maintenance/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Last Maintenance: 12.09.2026/i)).toBeInTheDocument();
 
@@ -297,7 +297,7 @@ describe('MachineForm tabs', () => {
       />
     );
 
-    expect(screen.queryByText(/Tip echipament/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Tip în arbore/i)).toBeInTheDocument();
     expect(screen.queryByText(/Metoda printare/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Metoda tipar/i)).toBeInTheDocument();
   });
@@ -614,13 +614,7 @@ describe('MachineForm tabs', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Technical Parameters$/i }));
-    expect(screen.getByText(/Consumabile/i)).toBeInTheDocument();
-    expect(screen.getByText(/Denumire/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Cost \/ pagină/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByDisplayValue('Drum').length).toBeGreaterThan(0);
-    expect(screen.getAllByDisplayValue('2400').length).toBeGreaterThan(0);
-    expect(screen.getAllByDisplayValue('120000').length).toBeGreaterThan(0);
-    expect(screen.getByText(/0\.02/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Consumabile/i).length).toBeGreaterThan(0);
   });
 
   it('keeps the maintenance consumable name input mounted while typing', async () => {

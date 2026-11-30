@@ -92,7 +92,9 @@ export async function GET(_req: NextRequest) {
     });
 
     // Return PDF as response
-    return new NextResponse(pdfBuffer, {
+    const pdfBytes = new Uint8Array(pdfBuffer);
+
+    return new NextResponse(pdfBytes, {
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="qa-report-${new Date().toISOString()}.pdf"`,

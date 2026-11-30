@@ -44,7 +44,7 @@ export async function GET() {
 }
 
 // POST /api/admin/finishing - Create new finishing operation
-export async function POST(_request: NextRequest) {
+export async function POST(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     

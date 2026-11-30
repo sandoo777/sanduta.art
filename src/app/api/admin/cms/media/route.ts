@@ -6,8 +6,23 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth-helpers';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
+type MediaItem = {
+  id: string;
+  name: string;
+  originalName: string;
+  url: string;
+  type: 'IMAGE' | 'DOCUMENT';
+  mimeType: string;
+  size: number;
+  width?: number;
+  height?: number;
+  folderId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 // Mock data
-const mockMedia = [
+const mockMedia: MediaItem[] = [
   {
     id: '1',
     name: 'banner-hero.jpg',
@@ -48,7 +63,7 @@ const mockMedia = [
 ];
 
 // GET /api/admin/cms/media
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
@@ -60,7 +75,7 @@ export async function GET(_req: NextRequest) {
 
     let media = mockMedia;
     if (folderId) {
-      media = media.filter(m => m.folderId === folderId);
+      media = media.filter((m) => m.folderId === folderId);
     }
 
     return NextResponse.json(media);
@@ -71,7 +86,7 @@ export async function GET(_req: NextRequest) {
 }
 
 // POST /api/admin/cms/media
-export async function POST(_req: NextRequest) {
+export async function POST(req: NextRequest) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
@@ -95,7 +110,7 @@ export async function POST(_req: NextRequest) {
     const mockUrl = `https://images.unsplash.com/photo-${Date.now()}?w=800`;
     const isImage = file.type.startsWith('image/');
 
-    const newMedia = {
+    const newMedia: MediaItem = {
       id: String(mockMedia.length + 1),
       name: file.name,
       originalName: file.name,
@@ -103,7 +118,7 @@ export async function POST(_req: NextRequest) {
       type: isImage ? 'IMAGE' : 'DOCUMENT',
       mimeType: file.type,
       size: file.size,
-      ...(isImage && { width: 800, height: 600 }),
+      ...(isImage ? { width: 800, height: 600 } : {}),
       folderId: folderId || undefined,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),

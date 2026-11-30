@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import type {
-  PrintMethod,
   PrintMethodWithRelations,
   CreatePrintMethodInput,
   UpdatePrintMethodInput,
@@ -15,10 +14,17 @@ import type {
 export function usePrintMethods() {
   const [isLoading, setIsLoading] = useState(false);
 
+  const authFetch = async (input: string | URL | Request, init?: RequestInit) => {
+    return fetch(input, {
+      ...init,
+      credentials: "include",
+    });
+  };
+
   const getPrintMethods = async (): Promise<PrintMethodWithRelations[]> => {
     setIsLoading(true);
     try {
-      const response = await fetch("/api/admin/print-methods?active=true");
+      const response = await authFetch("/api/admin/print-methods?active=true");
       if (!response.ok) {
         throw new Error("Failed to fetch print methods");
       }
@@ -35,7 +41,7 @@ export function usePrintMethods() {
   const getPrintMethod = async (id: string): Promise<PrintMethodWithRelations | null> => {
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/print-methods/${id}`);
+      const response = await authFetch(`/api/admin/print-methods/${id}`);
       if (!response.ok) {
         throw new Error("Failed to fetch print method");
       }
@@ -54,7 +60,7 @@ export function usePrintMethods() {
   ): Promise<PrintMethodWithRelations | null> => {
     setIsLoading(true);
     try {
-      const response = await fetch("/api/admin/print-methods", {
+      const response = await authFetch("/api/admin/print-methods", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -84,7 +90,7 @@ export function usePrintMethods() {
   ): Promise<PrintMethodWithRelations | null> => {
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/print-methods/${id}`, {
+      const response = await authFetch(`/api/admin/print-methods/${id}`, {
         method: "PUT",  // Changed from PATCH to PUT
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -111,7 +117,7 @@ export function usePrintMethods() {
   const deletePrintMethod = async (id: string): Promise<boolean> => {
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/print-methods/${id}`, {
+      const response = await authFetch(`/api/admin/print-methods/${id}`, {
         method: "DELETE",
       });
 
@@ -139,7 +145,7 @@ export function usePrintMethods() {
   const getConsumables = async (printMethodId: string): Promise<PrintMethodConsumable[]> => {
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/print-methods/${printMethodId}/consumables`);
+      const response = await authFetch(`/api/admin/print-methods/${printMethodId}/consumables`);
       if (!response.ok) {
         throw new Error("Failed to fetch consumables");
       }
@@ -159,7 +165,7 @@ export function usePrintMethods() {
   ): Promise<PrintMethodConsumable | null> => {
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/print-methods/${printMethodId}/consumables`, {
+      const response = await authFetch(`/api/admin/print-methods/${printMethodId}/consumables`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -190,7 +196,7 @@ export function usePrintMethods() {
   ): Promise<PrintMethodConsumable | null> => {
     setIsLoading(true);
     try {
-      const response = await fetch(
+      const response = await authFetch(
         `/api/admin/print-methods/${printMethodId}/consumables/${consumableId}`,
         {
           method: "PATCH",
@@ -223,7 +229,7 @@ export function usePrintMethods() {
   ): Promise<boolean> => {
     setIsLoading(true);
     try {
-      const response = await fetch(
+      const response = await authFetch(
         `/api/admin/print-methods/${printMethodId}/consumables/${consumableId}`,
         {
           method: "DELETE",

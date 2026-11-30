@@ -96,7 +96,7 @@ export default function SettingsPage() {
 
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
-    } catch (_error) {
+    } catch (error) {
       console.error('Error updating notifications:', error);
       alert('Eroare la actualizarea preferințelor de notificare');
     } finally {
@@ -119,7 +119,7 @@ export default function SettingsPage() {
 
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
-    } catch (_error) {
+    } catch (error) {
       console.error('Error updating preferences:', error);
       alert('Eroare la actualizarea preferințelor');
     } finally {

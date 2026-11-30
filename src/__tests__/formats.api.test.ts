@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
 
 const mockFormatRows = [
   {
@@ -87,7 +88,7 @@ describe('formats API smoke', () => {
   });
 
   it('GET /api/admin/formats returns 200 array', async () => {
-    const res = await GET(new Request('http://localhost/api/admin/formats'));
+    const res = await GET(new NextRequest('http://localhost/api/admin/formats'));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(Array.isArray(body)).toBe(true);
@@ -97,7 +98,7 @@ describe('formats API smoke', () => {
 
   it('POST /api/admin/formats creates FOI with required dimensions', async () => {
     const res = await POST(
-      new Request('http://localhost/api/admin/formats', {
+      new NextRequest('http://localhost/api/admin/formats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -119,7 +120,7 @@ describe('formats API smoke', () => {
 
   it('POST /api/admin/formats creates ROLE with width only', async () => {
     const res = await POST(
-      new Request('http://localhost/api/admin/formats', {
+      new NextRequest('http://localhost/api/admin/formats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -139,7 +140,7 @@ describe('formats API smoke', () => {
   });
 
   it('GET /api/admin/formats_categories returns dynamic categories', async () => {
-    const res = await GET_CATEGORIES(new Request('http://localhost/api/admin/formats_categories'));
+    const res = await GET_CATEGORIES(new NextRequest('http://localhost/api/admin/formats_categories'));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(Array.isArray(body)).toBe(true);
@@ -151,7 +152,7 @@ describe('formats API smoke', () => {
       { id: 'cat-textile', code: 'TEXTILE', name: 'Textile', enabled: true, usageCount: 0 },
     ]);
 
-    const res = await GET_CATEGORIES(new Request('http://localhost/api/admin/formats_categories'));
+    const res = await GET_CATEGORIES(new NextRequest('http://localhost/api/admin/formats_categories'));
     expect(res.status).toBe(200);
 
     const body = await res.json();
@@ -162,7 +163,7 @@ describe('formats API smoke', () => {
 
   it('POST /api/admin/formats_categories can create TEXTILE category', async () => {
     const res = await POST_CATEGORY(
-      new Request('http://localhost/api/admin/formats_categories', {
+      new NextRequest('http://localhost/api/admin/formats_categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: 'TEXTILE', name: 'Textile' }),
@@ -176,7 +177,7 @@ describe('formats API smoke', () => {
 
   it('POST /api/admin/formats accepts custom TEXTILE category for S/M/L/XL', async () => {
     const categoryRes = await POST_CATEGORY(
-      new Request('http://localhost/api/admin/formats_categories', {
+      new NextRequest('http://localhost/api/admin/formats_categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: 'TEXTILE', name: 'Textile' }),
@@ -186,7 +187,7 @@ describe('formats API smoke', () => {
 
     for (const size of ['S', 'M', 'L', 'XL']) {
       const res = await POST(
-        new Request('http://localhost/api/admin/formats', {
+        new NextRequest('http://localhost/api/admin/formats', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

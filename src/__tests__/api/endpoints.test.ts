@@ -38,7 +38,13 @@ describe('Product Search API', () => {
   });
 
   it('should search products by query', async () => {
-    const mockProducts = [
+    const mockProducts: Array<{
+      id: string;
+      name: string;
+      price: number;
+      stock: number;
+      category: { id: string; name: string; slug: string };
+    }> = [
       {
         id: '1',
         name: 'Canvas Print',
@@ -97,7 +103,11 @@ describe('Product Search API', () => {
         where: expect.objectContaining({
           AND: expect.arrayContaining([
             expect.objectContaining({
-              stock: { gt: 0 }
+              variants: {
+                some: {
+                  stock: { gt: 0 }
+                }
+              }
             })
           ])
         })
@@ -147,7 +157,7 @@ describe('Category Tree API', () => {
     ];
 
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.category.findMany).mockResolvedValue(mockCategories);
+    vi.mocked(prisma.category.findMany).mockResolvedValue(mockCategories as never);
 
     const response = await getCategoryTree();
     const data = await response.json();
@@ -164,20 +174,15 @@ describe('Order Tracking API', () => {
     const mockOrder = {
       id: 'order123',
       status: 'IN_PRODUCTION',
-      total: 199.99,
+      totalPrice: 199.99,
       createdAt: new Date('2026-01-01'),
-      confirmedAt: new Date('2026-01-02'),
-      productionStartedAt: new Date('2026-01-03'),
-      shippedAt: null,
-      deliveredAt: null,
       customerEmail: 'test@example.com',
-      items: [],
-      payment: { status: 'PAID' },
-      delivery: { status: 'PENDING' }
+      orderItems: [],
+      timeline: [],
     };
 
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.order.findFirst).mockResolvedValue(mockOrder);
+    vi.mocked(prisma.order.findFirst).mockResolvedValue(mockOrder as never);
 
     const request = new NextRequest('http://localhost:3000/api/orders/track?orderId=order123&email=test@example.com');
     const response = await trackOrder(request);
@@ -187,7 +192,7 @@ describe('Order Tracking API', () => {
     expect(data.order.id).toBe('order123');
     expect(data.timeline).toHaveLength(5);
     expect(data.timeline[0].completed).toBe(true);
-    expect(data.timeline[2].completed).toBe(true);
+    expect(data.timeline[1].completed).toBe(true);
     expect(data.timeline[4].completed).toBe(false);
   });
 

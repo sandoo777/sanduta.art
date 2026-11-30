@@ -15,22 +15,22 @@ export async function GET(_req: NextRequest) {
     logger.info('API:Theme', 'Fetching theme versions', { userId: user.id });
 
     // Obține toate backup-urile
-    const backups = await prisma.setting.findMany({
+    const backups = await prisma.systemSetting.findMany({
       where: {
         key: {
           startsWith: 'theme_backup_',
         },
       },
       orderBy: {
-        createdAt: 'desc',
+        updatedAt: 'desc',
       },
       take: 10, // Ultimele 10 backup-uri
     });
 
-    const versions = backups.map((backup) => ({
+    const versions = backups.map((backup: { key: string; updatedAt: Date; value: string }) => ({
       id: backup.key,
       timestamp: parseInt(backup.key.replace('theme_backup_', '')),
-      createdAt: backup.createdAt,
+      createdAt: backup.updatedAt,
       theme: backup.value,
     }));
 
@@ -48,7 +48,7 @@ export async function GET(_req: NextRequest) {
  * POST /api/admin/theme/versions/restore
  * Restaurează o versiune anterioară
  */
-export async function POST(_req: NextRequest) {
+export async function POST(req: NextRequest) {
   try {
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
@@ -66,7 +66,7 @@ export async function POST(_req: NextRequest) {
     });
 
     // Obține versiunea
-    const version = await prisma.setting.findFirst({
+    const version = await prisma.systemSetting.findFirst({
       where: { key: versionId },
     });
 
@@ -75,7 +75,7 @@ export async function POST(_req: NextRequest) {
     }
 
     // Restaurează ca draft
-    const restored = await prisma.setting.upsert({
+    const restored = await prisma.systemSetting.upsert({
       where: {
         key: 'theme_draft',
       },
@@ -85,7 +85,6 @@ export async function POST(_req: NextRequest) {
       },
       update: {
         value: version.value,
-        updatedAt: new Date(),
       },
     });
 

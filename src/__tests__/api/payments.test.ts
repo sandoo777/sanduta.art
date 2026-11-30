@@ -11,8 +11,11 @@ vi.mock('@/modules/auth/nextauth', () => ({
   authOptions: {},
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
+vi.mock('@/lib/prisma', () => {
+  const mockPrisma = {
+    $executeRaw: vi.fn(),
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(async (callback: (tx: any) => Promise<unknown>) => callback(mockPrisma)),
     order: {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
@@ -21,8 +24,10 @@ vi.mock('@/lib/prisma', () => ({
     orderTimeline: {
       create: vi.fn(),
     },
-  },
-}));
+  };
+
+  return { prisma: mockPrisma };
+});
 
 vi.mock('@/lib/paynet', () => ({
   paynetClient: {
@@ -165,8 +170,27 @@ describe('POST /api/payments/initiate', () => {
 // ─── POST /api/payment/paynet/webhook ────────────────────────────────────────
 
 describe('POST /api/payment/paynet/webhook', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const { prisma } = await import('@/lib/prisma');
+    vi.mocked(prisma.$executeRaw).mockResolvedValue(undefined as never);
+    vi.mocked(prisma.$queryRaw).mockImplementation(async (query: any) => {
+      const sql = String(query ?? '');
+      if (sql.includes('INSERT INTO webhook_events')) {
+        return [{ id: 'webhook-1' }] as never;
+      }
+      if (sql.includes('FROM orders')) {
+        return [{ id: 'order-1', status: 'PENDING', paymentStatus: 'PENDING' }] as never;
+      }
+      if (sql.includes('SELECT status')) {
+        return [{ status: 'pending' }] as never;
+      }
+      if (sql.includes('SELECT id, attempts')) {
+        return [{ id: 'webhook-1', attempts: 0 }] as never;
+      }
+      return [] as never;
+    });
+    vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => callback(prisma));
   });
 
   const makeWebhookRequest = (body: unknown, sig: string) =>

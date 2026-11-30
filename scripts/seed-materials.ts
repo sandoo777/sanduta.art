@@ -15,7 +15,7 @@ async function main() {
     {
       name: 'Hârtie offset 80g/m²',
       sku: 'PAPER-OFF-80',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 5000,
       minStock: 1000,
       costPerUnit: 2.50,
@@ -24,7 +24,7 @@ async function main() {
     {
       name: 'Hârtie offset 120g/m²',
       sku: 'PAPER-OFF-120',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 3500,
       minStock: 800,
       costPerUnit: 3.80,
@@ -33,7 +33,7 @@ async function main() {
     {
       name: 'Hârtie lucioasă 130g/m²',
       sku: 'PAPER-GLO-130',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 2800,
       minStock: 600,
       costPerUnit: 4.20,
@@ -42,7 +42,7 @@ async function main() {
     {
       name: 'Hârtie lucioasă 170g/m²',
       sku: 'PAPER-GLO-170',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 2200,
       minStock: 500,
       costPerUnit: 5.60,
@@ -51,7 +51,7 @@ async function main() {
     {
       name: 'Hârtie mată 170g/m²',
       sku: 'PAPER-MAT-170',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 1800,
       minStock: 400,
       costPerUnit: 5.40,
@@ -62,7 +62,7 @@ async function main() {
     {
       name: 'Carton 300g/m²',
       sku: 'CARD-300',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 1500,
       minStock: 300,
       costPerUnit: 8.50,
@@ -71,7 +71,7 @@ async function main() {
     {
       name: 'Carton 350g/m²',
       sku: 'CARD-350',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 1200,
       minStock: 250,
       costPerUnit: 9.80,
@@ -82,7 +82,7 @@ async function main() {
     {
       name: 'PVC banner 440g/m²',
       sku: 'PVC-BAN-440',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 800,
       minStock: 150,
       costPerUnit: 12.50,
@@ -91,7 +91,7 @@ async function main() {
     {
       name: 'PVC rigid 3mm',
       sku: 'PVC-RIG-3',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 600,
       minStock: 100,
       costPerUnit: 18.00,
@@ -100,7 +100,7 @@ async function main() {
     {
       name: 'PVC rigid 5mm',
       sku: 'PVC-RIG-5',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 450,
       minStock: 80,
       costPerUnit: 25.00,
@@ -111,7 +111,7 @@ async function main() {
     {
       name: 'Autocolant alb glossy',
       sku: 'VINYL-WHT-GLO',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 1000,
       minStock: 200,
       costPerUnit: 6.50,
@@ -120,7 +120,7 @@ async function main() {
     {
       name: 'Autocolant transparent',
       sku: 'VINYL-TRS',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 750,
       minStock: 150,
       costPerUnit: 7.80,
@@ -131,7 +131,7 @@ async function main() {
     {
       name: 'Forex 3mm',
       sku: 'FOREX-3',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 400,
       minStock: 80,
       costPerUnit: 16.00,
@@ -140,7 +140,7 @@ async function main() {
     {
       name: 'Forex 5mm',
       sku: 'FOREX-5',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 300,
       minStock: 60,
       costPerUnit: 22.00,
@@ -151,7 +151,7 @@ async function main() {
     {
       name: 'Textil banner 110g/m²',
       sku: 'TEX-BAN-110',
-      unit: 'm²',
+      unit: 'm2' as const,
       stock: 500,
       minStock: 100,
       costPerUnit: 14.50,
@@ -162,7 +162,7 @@ async function main() {
     {
       name: 'Hârtie specială A4',
       sku: 'PAPER-SPC-A4',
-      unit: 'coală',
+      unit: 'pcs' as const,
       stock: 150,
       minStock: 500,
       costPerUnit: 0.80,
@@ -171,7 +171,7 @@ async function main() {
     {
       name: 'Carton metalic A5',
       sku: 'CARD-MET-A5',
-      unit: 'coală',
+      unit: 'pcs' as const,
       stock: 80,
       minStock: 300,
       costPerUnit: 1.50,
@@ -179,12 +179,37 @@ async function main() {
     },
   ];
 
+  const defaultCategory = await prisma.materialCategory.findFirst({
+    where: { active: true },
+    orderBy: { createdAt: 'asc' },
+  }) ?? await prisma.materialCategory.create({
+    data: {
+      name: 'Seed Materials',
+      description: 'Fallback category for seeded material inventory',
+      active: true,
+    },
+  });
+
   for (const material of materials) {
-    const created = await prisma.material.upsert({
-      where: { sku: material.sku },
-      update: material,
-      create: material,
-    });
+    const { costPerUnit, ...materialData } = material;
+    const existing = await prisma.material.findFirst({ where: { sku: material.sku } });
+    const data = {
+      ...materialData,
+      category: { connect: { id: defaultCategory.id } },
+      unit: material.unit,
+      consumptionType: 'AREA_BASED' as const,
+      salePrice: costPerUnit,
+      purchasePrice: costPerUnit,
+      wastePercent: 0,
+      active: true,
+      stock: material.stock,
+      minStock: material.minStock,
+      notes: material.notes,
+    };
+
+    const created = existing
+      ? await prisma.material.update({ where: { id: existing.id }, data })
+      : await prisma.material.create({ data });
     
     const stockStatus = created.stock < created.minStock ? '⚠️ LOW STOCK' : '✅';
     console.log(`${stockStatus} ${created.name} (${created.sku}) - ${created.stock} ${created.unit}`);

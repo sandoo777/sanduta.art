@@ -6,13 +6,13 @@ import type { Prisma } from '@prisma/client';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
 
-    const orderId = params.id;
+    const orderId = (await params).id;
     const { searchParams } = new URL(request.url);
     const includeInternal = searchParams.get('includeInternal') !== 'false';
 
@@ -49,13 +49,13 @@ export async function GET(
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
 
-    const orderId = params.id;
+    const orderId = (await params).id;
     const body = await request.json();
     const { content, isInternal } = body;
 

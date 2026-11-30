@@ -218,7 +218,7 @@ export class FileUploadValidator {
       }
 
       return false;
-    } catch (_error) {
+    } catch (error) {
       // If we can't read as text, it's probably binary, so skip check
       return false;
     }
@@ -302,7 +302,7 @@ export class AntivirusScanner {
         isClean: true,
         scanDate: new Date(),
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('AntivirusScanner', 'Scan failed', { error });
       return {
         isClean: false,

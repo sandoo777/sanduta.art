@@ -14,11 +14,16 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ jobId: string }> }
 ) {
+  let userId: string | null = null;
+  let resolvedJobId: string | null = null;
+
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
+    userId = user.id;
 
     const { jobId } = await params;
+    resolvedJobId = jobId;
     const body = await request.json().catch(() => ({}));
 
     const materialId = typeof body.materialId === 'string' ? body.materialId : null;
@@ -101,7 +106,7 @@ export async function POST(
       },
     });
   } catch (error) {
-    logger.error('API:Jobs:PreviewConsume', 'Preview consumption failed', { error, userId: user?.id ?? null, jobId: (await params).jobId ?? null });
+    logger.error('API:Jobs:PreviewConsume', 'Preview consumption failed', { error, userId, jobId: resolvedJobId });
     logApiError('API:Jobs:PreviewConsume', error);
     return createErrorResponse('Eroare la previzualizarea consumului', 500);
   }

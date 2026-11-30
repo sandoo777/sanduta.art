@@ -162,7 +162,7 @@ export default function MaterialCreateForm({ initial, onSaved }: MaterialCreateF
   const [userEditedName, setUserEditedName] = useState(false);
   const [userEditedDimensions, setUserEditedDimensions] = useState({ width: false, height: false });
   const [formatQuery, setFormatQuery] = useState('');
-  const [formats, setFormats] = useState<Array<{ id: string; name: string; width_mm: number; height_mm: number | null; category: string }>>([]);
+  const [formats, setFormats] = useState<Array<{ id: string; name: string; width_mm: number; height_mm: number | null | undefined; category: string }>>([]);
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [primarySupplierId, setPrimarySupplierId] = useState<string | null>(null);
   const [supplierLinks, setSupplierLinks] = useState<SupplierLink[]>([{ supplierId: '' }]);
@@ -220,7 +220,11 @@ export default function MaterialCreateForm({ initial, onSaved }: MaterialCreateF
       .then(async (response) => {
         if (!response.ok) throw new Error('Failed to load formats');
         const data = (await response.json()) as Array<{ id: string; name: string; width_mm: number; height_mm?: number | null; category?: string | null }>;
-        setFormats(data);
+        setFormats(data.map((format) => ({
+          ...format,
+          height_mm: format.height_mm ?? null,
+          category: format.category ?? '',
+        })));
 
         if (form.formatId && !data.some((format) => format.id === form.formatId)) {
           setFormatNotice('Formatul selectat nu mai există. Dimensiunile au fost păstrate.');
@@ -289,7 +293,9 @@ export default function MaterialCreateForm({ initial, onSaved }: MaterialCreateF
         return;
       }
 
-      const previewData = data && typeof data === 'object' && 'preview' in data ? (data as PreviewResult) : { ok: true, preview: data };
+      const previewData = (data && typeof data === 'object' && 'preview' in data
+        ? (data as PreviewResult)
+        : { ok: true, preview: data, errors: [] as ValidationError[] }) as PreviewResult;
       const nextErrors = previewData.errors ?? [];
       setErrors(nextErrors);
       setPreview(previewData);

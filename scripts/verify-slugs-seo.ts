@@ -23,6 +23,7 @@ async function verifySlugsSEO() {
 
   const issues: SlugIssue[] = [];
   const slugCounts = new Map<string, number>();
+  const hasHyphen = (slug: string) => slug.includes('-');
 
   try {
     // Fetch all categories
@@ -69,7 +70,7 @@ async function verifySlugsSEO() {
           category: cat.name,
           slug: cat.slug
         });
-      } else if (!hasHyphen && cat.slug.length > 10) {
+      } else if (!hasHyphen(cat.slug) && cat.slug.length > 10) {
         status = '⚠️  NO HYPHEN';
         issues.push({
           type: 'missing-hyphen',
@@ -131,12 +132,13 @@ async function verifySlugsSEO() {
     console.log('\n' + '='.repeat(60));
     console.log('📋 REZUMAT PROBLEME\n');
 
+    const duplicates = issues.filter((i) => i.type === 'duplicate');
+    const specialChars = issues.filter((i) => i.type === 'special-chars');
+    const missingHyphens = issues.filter((i) => i.type === 'missing-hyphen');
+
     if (issues.length === 0) {
       console.log('   ✅ Nicio problemă găsită! Toate slug-urile sunt SEO-friendly.\n');
     } else {
-      const duplicates = issues.filter(i => i.type === 'duplicate');
-      const specialChars = issues.filter(i => i.type === 'special-chars');
-      const missingHyphens = issues.filter(i => i.type === 'missing-hyphen');
 
       if (duplicates.length > 0) {
         console.log(`   ❌ Slug-uri duplicate: ${duplicates.length}`);
@@ -254,7 +256,7 @@ async function verifySlugsSEO() {
 
     return { categories, issues, slugCounts };
 
-  } catch (_error) {
+  } catch (error) {
     console.error('❌ Eroare la verificare:', error);
     throw error;
   } finally {

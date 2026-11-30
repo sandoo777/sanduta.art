@@ -35,8 +35,10 @@ export async function POST(request: NextRequest) {
       scale,
     });
 
+    const fileBody = new Uint8Array(buffer);
+
     // Return file
-    return new NextResponse(buffer, {
+    return new NextResponse(fileBody, {
       headers: {
         'Content-Type': getExportContentType(format),
         'Content-Disposition': `attachment; filename="${getExportFilename(

@@ -107,7 +107,7 @@ export default function LoginPage() {
   const handleGoogleSignIn = async () => {
     try {
       await signIn("google", { callbackUrl: "/" });
-    } catch (_error) {
+    } catch (error) {
       setGeneralError("Nu s-a putut conecta cu Google");
     }
   };

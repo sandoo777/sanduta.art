@@ -5,13 +5,13 @@ import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
 
-    const orderId = params.id;
+    const orderId = (await params).id;
 
     logger.info('API:OrderTimeline', 'Fetching timeline', { userId: user.id, orderId });
 
@@ -39,13 +39,13 @@ export async function GET(
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER', 'OPERATOR']);
     if (error) return error;
 
-    const orderId = params.id;
+    const orderId = (await params).id;
     const body = await request.json();
     const { eventType, description, eventData } = body;
 

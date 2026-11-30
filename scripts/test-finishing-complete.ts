@@ -22,9 +22,11 @@ async function main() {
     const materials = await prisma.material.findMany();
     const printMethods = await prisma.printMethod.findMany();
     
-    const paperMaterials = materials.filter(m => m.type && m.type.includes('Hârtie')).map(m => m.id);
-    const allMaterialIds = materials.map(m => m.id);
-    const allPrintMethodIds = printMethods.map(m => m.id);
+    const paperMaterials = materials
+      .filter((m) => m.name.toLowerCase().includes('hârtie') || m.name.toLowerCase().includes('paper'))
+      .map((m) => m.id);
+    const allMaterialIds = materials.map((m) => m.id);
+    const allPrintMethodIds = printMethods.map((m) => m.id);
 
     // Create sample operations
     const sampleOperations = [

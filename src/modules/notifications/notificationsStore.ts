@@ -73,7 +73,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
         hasMore: data.hasMore,
         loading: false
       });
-    } catch (_error) {
+    } catch (error) {
       console.error('Error fetching notifications:', error);
       set({ loading: false });
     }
@@ -122,7 +122,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
         notifications: updated,
         unreadCount: Math.max(0, unreadCount - 1)
       });
-    } catch (_error) {
+    } catch (error) {
       console.error('Error marking notification as read:', error);
     }
   },
@@ -144,7 +144,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
         notifications: updated,
         unreadCount: 0
       });
-    } catch (_error) {
+    } catch (error) {
       console.error('Error marking all notifications as read:', error);
     }
   },
@@ -163,7 +163,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       const filtered = notifications.filter(n => n.id !== notificationId);
 
       set({ notifications: filtered });
-    } catch (_error) {
+    } catch (error) {
       console.error('Error archiving notification:', error);
     }
   },
@@ -186,7 +186,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
         notifications: filtered,
         unreadCount: notification && !notification.read ? Math.max(0, unreadCount - 1) : unreadCount
       });
-    } catch (_error) {
+    } catch (error) {
       console.error('Error deleting notification:', error);
     }
   },

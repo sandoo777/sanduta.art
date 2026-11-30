@@ -12,6 +12,7 @@ describe('materials preview', () => {
     });
 
     expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('Preview should be valid');
     expect(result.preview.area_m2).toBeCloseTo(0.06237, 5);
     expect(result.preview.autoName).toBe('210x297 mm');
   });
@@ -26,6 +27,7 @@ describe('materials preview', () => {
     });
 
     expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('Preview should be valid');
     expect(result.preview.length_m).toBeCloseTo(2.5, 5);
     expect(result.preview.autoName).toBe('420 mm');
   });
@@ -40,8 +42,12 @@ describe('materials preview', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(result.preview.estimated_consumption).toMatchObject({ unit: 'L', value: expect.any(Number) });
-    expect(result.preview.estimated_consumption.value).toBeGreaterThan(0);
+    if (!result.ok) throw new Error('Preview should be valid');
+    const estimated = result.preview.estimated_consumption;
+    expect(estimated).toBeTruthy();
+    if (!estimated) throw new Error('Estimated consumption missing');
+    expect(estimated).toMatchObject({ unit: 'L', value: expect.any(Number) });
+    expect(estimated.value).toBeGreaterThan(0);
   });
 
   it('returns structured validation errors', () => {

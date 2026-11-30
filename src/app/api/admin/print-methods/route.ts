@@ -16,23 +16,54 @@ type PrintMethodConsumableDto = {
     name: string;
     unit: string;
     stock: number;
-    pricePerUnit: Prisma.Decimal | null;  // mapped from salePrice
+    salePrice: Prisma.Decimal | null;
   };
 };
 
-type PrintMethodLoadedRelations = {
-  consumables: PrintMethodConsumableDto[];
-  compatibleMaterials: Array<{ id: string; name: string; unit: string; active: boolean }>;
-  compatibleEquipment: Array<{ id: string; name: string; type: string; active: boolean }>;
-  _count: {
-    compatibleMaterials: number;
-    compatibleEquipment: number;
-    consumables: number;
-    productionJobs: number;
+type PrintMethodLoadedRelations = Prisma.PrintMethodGetPayload<{
+  include: {
+    compatibleMaterials: {
+      select: {
+        id: true;
+        name: true;
+        unit: true;
+        active: true;
+      };
+    };
+    compatibleEquipment: {
+      select: {
+        id: true;
+        name: true;
+        type: true;
+        active: true;
+      };
+    };
+    consumables: {
+      where: { active: true };
+      include: {
+        material: {
+          select: {
+            id: true;
+            name: true;
+            unit: true;
+            stock: true;
+            salePrice: true;
+          };
+        };
+      };
+    };
+    _count: {
+      select: {
+        compatibleMaterials: true;
+        compatibleEquipment: true;
+        consumables: true;
+        productionJobs: true;
+      };
+    };
   };
-};
+}>;
 
-function serializeConsumables(consumables: PrintMethodConsumableDto[]) {
+function serializeConsumables(consumables: PrintMethodLoadedRelations['consumables']) {
   return consumables.map((consumable) => ({
     ...consumable,
     costPerSqm: consumable.costPerSqm ? Number(consumable.costPerSqm) : null,
@@ -41,13 +72,13 @@ function serializeConsumables(consumables: PrintMethodConsumableDto[]) {
     updatedAt: consumable.updatedAt.toISOString(),
     material: {
       ...consumable.material,
-      pricePerUnit: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
+      salePrice: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
     },
   }));
 }
 
-function castLoadedRelations<T>(printMethod: T): T & PrintMethodLoadedRelations {
-  return printMethod as T & PrintMethodLoadedRelations;
+function castLoadedRelations(printMethod: unknown): PrintMethodLoadedRelations {
+  return printMethod as PrintMethodLoadedRelations;
 }
 
 function isMissingCompatibilityTableError(error: unknown): boolean {

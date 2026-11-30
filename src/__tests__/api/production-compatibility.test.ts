@@ -9,6 +9,10 @@ vi.mock('next-auth', () => ({
 
 vi.mock('@/lib/auth-middleware', () => ({
   withRole: (_roles: unknown, handler: unknown) => handler,
+  resolveRouteParamValue: async (params: Promise<Record<string, string>>, key: string) => {
+    const resolved = await params;
+    return resolved[key] ?? '';
+  },
 }));
 
 vi.mock('@/lib/rate-limit', () => ({
@@ -38,46 +42,49 @@ vi.mock('@/modules/materials/server', () => ({
   getCompatibleMaterials: vi.fn(),
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    order: {
-      findUnique: vi.fn(),
-    },
-    user: {
-      findUnique: vi.fn(),
-    },
-    orderItem: {
-      findFirst: vi.fn(),
-    },
-    product: {
-      findUnique: vi.fn(),
-    },
-    printMethod: {
-      findUnique: vi.fn(),
-    },
-    machine: {
-      findUnique: vi.fn(),
-      update: vi.fn(),
-    },
-    printMethodConsumable: {
-      findMany: vi.fn(),
-    },
-    productionJob: {
-      findUnique: vi.fn(),
-      update: vi.fn(),
-      delete: vi.fn(),
-      create: vi.fn(),
-    },
-    material: {
-      findUnique: vi.fn(),
-      update: vi.fn(),
-    },
-    materialUsage: {
-      findFirst: vi.fn(),
-      create: vi.fn(),
-    },
-    $transaction: vi.fn(),
+const prismaMock: any = vi.hoisted(() => ({
+  order: {
+    findUnique: vi.fn(),
   },
+  user: {
+    findUnique: vi.fn(),
+  },
+  orderItem: {
+    findFirst: vi.fn(),
+  },
+  product: {
+    findUnique: vi.fn(),
+  },
+  printMethod: {
+    findUnique: vi.fn(),
+  },
+  machine: {
+    findUnique: vi.fn(),
+    update: vi.fn(),
+  },
+  printMethodConsumable: {
+    findMany: vi.fn(),
+  },
+  productionJob: {
+    findUnique: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    create: vi.fn(),
+  },
+  $queryRaw: vi.fn(),
+  material: {
+    findUnique: vi.fn(),
+    update: vi.fn(),
+  },
+  materialUsage: {
+    findFirst: vi.fn(),
+    create: vi.fn(),
+  },
+  $transaction: vi.fn(),
+}));
+
+vi.mock('@/lib/prisma', () => ({
+  prisma: prismaMock,
 }));
 
 import { POST } from '@/app/api/admin/production/route';
@@ -105,11 +112,17 @@ describe('Production API compatibility guards', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
+    (prisma as any).printMethodConsumable = {
+      findMany: vi.fn().mockResolvedValue([]),
+    };
+    (prisma as any).$queryRaw = vi.fn();
+
     vi.mocked(prisma.$transaction).mockReset();
     vi.mocked(prisma.order.findUnique).mockReset();
     vi.mocked(prisma.printMethod.findUnique).mockReset();
     vi.mocked(prisma.machine.findUnique).mockReset();
     vi.mocked(prisma.printMethodConsumable.findMany).mockReset();
+    vi.mocked(prisma.$queryRaw as any).mockReset?.();
     vi.mocked(prisma.productionJob.findUnique).mockReset();
     vi.mocked(prisma.material.findUnique).mockReset();
     vi.mocked(prisma.materialUsage.findFirst).mockReset();
@@ -158,6 +171,121 @@ describe('Production API compatibility guards', () => {
     ] as never);
 
     vi.mocked(prisma.printMethodConsumable.findMany).mockResolvedValue([] as never);
+  });
+
+  it('PATCH /api/admin/production/[id] re-checks completion status after row lock before material consumption', async () => {
+    vi.mocked(prisma.productionJob.findUnique).mockResolvedValue({
+      id: 'job-1',
+      orderId: 'order-1',
+      productId: null,
+      status: 'IN_PROGRESS',
+      priority: 'NORMAL',
+      assignedToId: null,
+      machineId: 'machine-1',
+      printMethodId: 'pm-1',
+      materialId: 'mat-1',
+      startedAt: null,
+      completedAt: null,
+      quantity: 5,
+      estimatedCost: null,
+      estimatedMinutes: null,
+    } as never);
+
+    vi.mocked(prisma.material.findUnique).mockResolvedValue({
+      id: 'mat-1',
+      name: 'Material 1',
+      active: true,
+      consumptionType: 'AREA_BASED',
+      unit: 'm2',
+      wastePercent: 0,
+      pricePerSqm: 10,
+      pricePerMeter: null,
+      pricePerUnit: null,
+      stock: 100,
+    } as never);
+
+    vi.mocked(prisma.materialUsage.findFirst).mockResolvedValue(null as never);
+
+    const tx: any = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1', status: 'COMPLETED', completedAt: new Date() }]),
+      machine: {
+        update: vi.fn().mockResolvedValue(undefined),
+        findUnique: vi.fn().mockResolvedValue({ equipmentType: 'DIGITAL', consumables: [] }),
+      },
+      productionJob: { update: vi.fn().mockResolvedValue({ id: 'job-1' }) },
+      materialUsage: { create: vi.fn().mockResolvedValue({ id: 'usage-1' }) },
+      material: { update: vi.fn().mockResolvedValue({ id: 'mat-1' }) },
+      printMethodConsumable: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    vi.mocked(prisma.$transaction).mockImplementation(async (cb) => cb(tx));
+
+    const response = await PATCH(makePatchRequest('job-1', { status: 'COMPLETED' }), {
+      params: Promise.resolve({ id: 'job-1' }),
+      user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
+    } as any);
+    expect(response.status).toBe(200);
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(tx.materialUsage.create).not.toHaveBeenCalled();
+  });
+
+  it('PATCH /api/admin/production/[id] uses row lock before final material consumption', async () => {
+    vi.mocked(prisma.productionJob.findUnique).mockResolvedValue({
+      id: 'job-1',
+      orderId: 'order-1',
+      productId: null,
+      status: 'IN_PROGRESS',
+      priority: 'NORMAL',
+      assignedToId: null,
+      machineId: 'machine-1',
+      printMethodId: 'pm-1',
+      materialId: 'mat-1',
+      startedAt: null,
+      completedAt: null,
+      quantity: 5,
+      estimatedCost: null,
+      estimatedMinutes: null,
+    } as never);
+
+    vi.mocked(prisma.material.findUnique).mockResolvedValue({
+      id: 'mat-1',
+      name: 'Material 1',
+      active: true,
+      consumptionType: 'AREA_BASED',
+      unit: 'm2',
+      wastePercent: 0,
+      pricePerSqm: 10,
+      pricePerMeter: null,
+      pricePerUnit: null,
+      stock: 100,
+    } as never);
+
+    vi.mocked(prisma.materialUsage.findFirst).mockResolvedValue(null as never);
+
+    const tx: any = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-1', status: 'PENDING', completedAt: null }]),
+      machine: {
+        update: vi.fn().mockResolvedValue(undefined),
+        findUnique: vi.fn().mockResolvedValue({ equipmentType: 'DIGITAL', consumables: [] }),
+      },
+      productionJob: { update: vi.fn().mockResolvedValue({ id: 'job-1' }) },
+      material: { update: vi.fn().mockResolvedValue({ id: 'mat-1' }), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      materialUsage: {
+        create: vi.fn().mockResolvedValue({ id: 'usage-1' }),
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+      printMethodConsumable: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    vi.mocked(prisma.$transaction).mockImplementation(async (cb) => cb(tx));
+
+    const response = await PATCH(makePatchRequest('job-1', { status: 'COMPLETED' }), {
+      params: Promise.resolve({ id: 'job-1' }),
+      user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
+    } as any);
+    expect(response.status).toBe(200);
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(tx.materialUsage.create).toHaveBeenCalledTimes(1);
   });
 
   describe('Validation 400/409', () => {
@@ -222,7 +350,7 @@ describe('Production API compatibility guards', () => {
       const response = await PATCH(makePatchRequest('job-1', { printMethodId: 'pm-1' }), {
         params: Promise.resolve({ id: 'job-1' }),
         user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
-      });
+      } as any);
 
       const data = await response.json();
       expect(response.status).toBe(400);
@@ -262,7 +390,7 @@ describe('Production API compatibility guards', () => {
       const response = await PATCH(makePatchRequest('job-2', { materialId: 'mat-1' }), {
         params: Promise.resolve({ id: 'job-2' }),
         user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
-      });
+      } as any);
 
       const data = await response.json();
       expect(response.status).toBe(400);
@@ -300,11 +428,14 @@ describe('Production API compatibility guards', () => {
               active: true,
               status: 'BUSY',
             }),
-          },
+          } as any,
           productionJob: {
             create: vi.fn(),
-          },
-        })
+          } as any,
+          printMethodConsumable: {
+            findMany: vi.fn().mockResolvedValue([]),
+          } as any,
+        } as any)
       );
 
       const response = await POST(
@@ -353,11 +484,14 @@ describe('Production API compatibility guards', () => {
               active: true,
               status: 'MAINTENANCE',
             }),
-          },
+          } as any,
           productionJob: {
             create: vi.fn(),
-          },
-        })
+          } as any,
+          printMethodConsumable: {
+            findMany: vi.fn().mockResolvedValue([]),
+          } as any,
+        } as any)
       );
 
       const response = await POST(
@@ -394,7 +528,7 @@ describe('Production API compatibility guards', () => {
       const response = await PATCH(makePatchRequest('job-transition', { status: 'COMPLETED' }), {
         params: Promise.resolve({ id: 'job-transition' }),
         user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
-      });
+      } as any);
 
       const data = await response.json();
       expect(response.status).toBe(400);
@@ -484,7 +618,7 @@ describe('Production API compatibility guards', () => {
       const response = await PATCH(makePatchRequest('job-complete', { status: 'COMPLETED' }), {
         params: Promise.resolve({ id: 'job-complete' }),
         user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
-      });
+      } as any);
 
       const data = await response.json();
       expect(response.status).toBe(409);
@@ -543,14 +677,18 @@ describe('Production API compatibility guards', () => {
 
       vi.mocked(prisma.$transaction).mockImplementationOnce(async (callback) =>
         callback({
+          $queryRaw: vi.fn(),
           productionJob: {
             create: vi.fn().mockResolvedValue(createdJob),
-          },
+          } as any,
           machine: {
             update: vi.fn().mockResolvedValue({ id: 'machine-1', status: 'BUSY' }),
             findUnique: vi.fn().mockResolvedValue(null),
-          },
-        })
+          } as any,
+          printMethodConsumable: {
+            findMany: vi.fn().mockResolvedValue([]),
+          } as any,
+        } as any)
       );
 
       const response = await POST(
@@ -621,30 +759,31 @@ describe('Production API compatibility guards', () => {
 
       vi.mocked(prisma.$transaction).mockImplementationOnce(async (callback) =>
         callback({
+          $queryRaw: vi.fn().mockResolvedValue([{ id: 'job-ok', status: 'PENDING', completedAt: null }]),
           machine: {
             update: vi.fn().mockResolvedValue({ id: 'machine-1' }),
             updateMany: vi.fn().mockResolvedValue({ count: 1 }),
             findUnique: vi.fn().mockResolvedValue(null),
-          },
+          } as any,
           productionJob: {
             update: vi.fn().mockResolvedValue(updatedJob),
-          },
+          } as any,
           materialUsage: {
             create: vi.fn().mockResolvedValue(null),
-          },
+          } as any,
           material: {
             update: vi.fn().mockResolvedValue(null),
-          },
+          } as any,
           printMethodConsumable: {
             findMany: vi.fn().mockResolvedValue([]),
-          },
-        })
+          } as any,
+        } as any)
       );
 
       const response = await PATCH(makePatchRequest('job-ok', { printMethodId: 'pm-1', materialId: 'mat-1' }), {
         params: Promise.resolve({ id: 'job-ok' }),
         user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.local' },
-      });
+      } as any);
 
       const data = await response.json();
       expect(response.status).toBe(200);

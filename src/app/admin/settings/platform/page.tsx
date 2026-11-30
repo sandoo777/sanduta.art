@@ -50,6 +50,18 @@ interface PlatformSettings {
   };
 }
 
+type GeneralSettingsData = PlatformSettings['general'];
+type BusinessSettingsData = PlatformSettings['business'];
+type FinancialSettingsData = PlatformSettings['financial'];
+type EmailSettingsData = PlatformSettings['email'];
+type NotificationSettingsData = PlatformSettings['notifications'];
+
+interface SettingsSectionProps<T> {
+  data: T;
+  onSave: (data: T) => Promise<void> | void;
+  saving: boolean;
+}
+
 export default function PlatformSettingsPage() {
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,7 +91,10 @@ export default function PlatformSettingsPage() {
     }
   };
 
-  const saveSettings = async (section: keyof PlatformSettings, data: Partial<PlatformSettings[keyof PlatformSettings]>) => {
+  const saveSettings = async <K extends keyof PlatformSettings>(
+    section: K,
+    data: PlatformSettings[K]
+  ) => {
     try {
       setSaving(true);
       const response = await fetch("/api/admin/settings/platform", {
@@ -87,13 +102,13 @@ export default function PlatformSettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ section, data }),
       });
-      
+
       if (response.ok) {
         const result = await response.json();
         setSettings(result.settings);
         alert("Setările au fost salvate cu succes!");
       }
-    } catch (_error) {
+    } catch (error) {
       console.error("Failed to save settings:", error);
       alert("Eroare la salvarea setărilor!");
     } finally {
@@ -203,23 +218,8 @@ export default function PlatformSettingsPage() {
 }
 
 // Component pentru General Settings
-interface SettingsComponentProps {
-  data: {
-    platformName: string;
-    timezone: string;
-    brandColors: {
-      primary: string;
-      secondary: string;
-      accent: string;
-    };
-    [key: string]: unknown;
-  };
-  onSave: (data: unknown) => Promise<void>;
-  saving: boolean;
-}
-
-function GeneralSettings({ data, onSave, saving }: SettingsComponentProps) {
-  const [formData, setFormData] = useState(data);
+function GeneralSettings({ data, onSave, saving }: SettingsSectionProps<GeneralSettingsData>) {
+  const [formData, setFormData] = useState<GeneralSettingsData>(data);
 
   return (
     <div className="space-y-6">
@@ -308,8 +308,8 @@ function GeneralSettings({ data, onSave, saving }: SettingsComponentProps) {
 }
 
 // Componente similare pentru celelalte secțiuni
-function BusinessSettings({ data, onSave, saving }: SettingsComponentProps) {
-  const [formData, setFormData] = useState(data);
+function BusinessSettings({ data, onSave, saving }: SettingsSectionProps<BusinessSettingsData>) {
+  const [formData, setFormData] = useState<BusinessSettingsData>(data);
 
   return (
     <div className="space-y-6">
@@ -356,8 +356,8 @@ function BusinessSettings({ data, onSave, saving }: SettingsComponentProps) {
   );
 }
 
-function FinancialSettings({ data, onSave, saving }: SettingsComponentProps) {
-  const [formData, setFormData] = useState(data);
+function FinancialSettings({ data, onSave, saving }: SettingsSectionProps<FinancialSettingsData>) {
+  const [formData, setFormData] = useState<FinancialSettingsData>(data);
 
   return (
     <div className="space-y-6">
@@ -397,8 +397,8 @@ function FinancialSettings({ data, onSave, saving }: SettingsComponentProps) {
   );
 }
 
-function EmailSettings({ data, onSave, saving }: SettingsComponentProps) {
-  const [formData, setFormData] = useState(data);
+function EmailSettings({ data, onSave, saving }: SettingsSectionProps<EmailSettingsData>) {
+  const [formData, setFormData] = useState<EmailSettingsData>(data);
 
   return (
     <div className="space-y-6">
@@ -435,10 +435,10 @@ function EmailSettings({ data, onSave, saving }: SettingsComponentProps) {
   );
 }
 
-function NotificationSettings({ data, onSave, saving }: SettingsComponentProps) {
-  const [formData, setFormData] = useState(data);
+function NotificationSettings({ data, onSave, saving }: SettingsSectionProps<NotificationSettingsData>) {
+  const [formData, setFormData] = useState<NotificationSettingsData>(data);
 
-  const notifications = [
+  const notifications: Array<{ key: keyof NotificationSettingsData; label: string }> = [
     { key: "orderCreated", label: "Comandă creată" },
     { key: "orderStatusChanged", label: "Status comandă modificat" },
     { key: "paymentReceived", label: "Plată primită" },

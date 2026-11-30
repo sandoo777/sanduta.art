@@ -78,46 +78,48 @@ async function testConfiguratorFlow() {
     console.log(`   - Finisaje: ${productWithRelations.finishing.length}`);
     console.log(`   - Imagini: ${productWithRelations.images.length}`);
 
-    // Test 4: Verificare defaults
-    console.log('\n⚙️  Test 4: Verificare defaults...');
-    const productsWithDefaults = await prisma.product.findMany({
-      where: {
-        active: true,
-        defaults: { not: null },
-      },
+    // Test 4: Verificare opțiuni și dimensiuni compatibile
+    console.log('\n⚙️  Test 4: Verificare opțiuni și dimensiuni...');
+    const productsWithJsonConfig = await prisma.product.findMany({
+      where: { active: true },
       select: {
         name: true,
-        defaults: true,
+        options: true,
+        dimensions: true,
       },
-      take: 3,
+      take: 50,
     });
 
-    if (productsWithDefaults.length > 0) {
-      console.log(`✅ ${productsWithDefaults.length} produse au defaults:`);
-      productsWithDefaults.forEach((p) => {
-        const defaults = p.defaults as Record<string, unknown>;
+    const jsonConfigMatches = productsWithJsonConfig.filter((p) => p.options !== null || p.dimensions !== null);
+
+    if (jsonConfigMatches.length > 0) {
+      console.log(`✅ ${productsWithJsonConfig.length} produse au configurări JSON:`);
+      productsWithJsonConfig.forEach((p) => {
+        const options = (p.options as Record<string, unknown> | null) ?? null;
+        const dimensions = (p.dimensions as Record<string, unknown> | null) ?? null;
         console.log(`   - ${p.name}:`);
-        console.log(`     materialId: ${defaults.materialId ?? 'N/A'}`);
-        console.log(`     printMethodId: ${defaults.printMethodId ?? 'N/A'}`);
-        console.log(`     quantity: ${defaults.quantity ?? 'N/A'}`);
+        if (options) {
+          console.log(`     options: ${Object.keys(options).length} chei`);
+        }
+        if (dimensions) {
+          console.log(`     dimensions: ${String(dimensions.widthMin ?? 'n/a')}x${String(dimensions.heightMin ?? 'n/a')}`);
+        }
       });
     } else {
-      console.log('⚠️  Warning: Niciun produs nu are defaults configurate');
+      console.log('⚠️  Warning: Niciun produs nu are opțiuni sau dimensiuni configurate');
     }
 
     // Test 5: Verificare dimensiuni
     console.log('\n📏 Test 5: Verificare dimensiuni produse...');
-    const productsWithDimensions = await prisma.product.findMany({
-      where: {
-        active: true,
-        dimensions: { not: null },
-      },
+    const allProductsForDimensions = await prisma.product.findMany({
+      where: { active: true },
       select: {
         name: true,
         dimensions: true,
       },
-      take: 3,
+      take: 50,
     });
+    const productsWithDimensions = allProductsForDimensions.filter((p) => p.dimensions !== null);
 
     if (productsWithDimensions.length > 0) {
       console.log(`✅ ${productsWithDimensions.length} produse au dimensiuni:`);
@@ -132,17 +134,15 @@ async function testConfiguratorFlow() {
 
     // Test 6: Verificare opțiuni custom
     console.log('\n🎛️  Test 6: Verificare opțiuni custom...');
-    const productsWithOptions = await prisma.product.findMany({
-      where: {
-        active: true,
-        options: { not: null },
-      },
+    const allProductsForOptions = await prisma.product.findMany({
+      where: { active: true },
       select: {
         name: true,
         options: true,
       },
-      take: 3,
+      take: 50,
     });
+    const productsWithOptions = allProductsForOptions.filter((p) => p.options !== null);
 
     if (productsWithOptions.length > 0) {
       console.log(`✅ ${productsWithOptions.length} produse au opțiuni custom:`);
@@ -195,14 +195,14 @@ async function testConfiguratorFlow() {
     console.log('📋 SUMAR TEST:');
     console.log('   ✅ Produse active: ' + activeProducts.length);
     console.log('   ✅ Cu pricing: ' + productsWithPricing.length);
-    console.log('   ✅ Cu defaults: ' + productsWithDefaults.length);
+    console.log('   ✅ Cu configurări JSON: ' + jsonConfigMatches.length);
     console.log('   ✅ Cu dimensiuni: ' + productsWithDimensions.length);
     console.log('   ✅ Cu opțiuni: ' + productsWithOptions.length);
     console.log('   ✅ Cu price breaks: ' + productsWithPriceBreaks);
     console.log('\n🎉 Toate testele au trecut cu succes!');
     console.log('✅ Sistemul de sincronizare Admin Panel → Configurator este functional!\n');
 
-  } catch (_error) {
+  } catch (error) {
     console.error('\n❌ Test failed:', error);
     process.exit(1);
   } finally {

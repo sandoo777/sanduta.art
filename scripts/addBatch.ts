@@ -25,7 +25,8 @@ const args = parseArgs();
 
 const sku = args['sku'];
 const batchCode = args['batch'];
-const qty = args['qty'] ? Number(args['qty']) : null;
+const rawQty = args['qty'];
+const qty = rawQty !== undefined && rawQty !== null ? Number(rawQty) : null;
 const location = args['location'] ?? 'WH-DEFAULT';
 const qcStatus = (args['qc'] ?? 'pending') as 'accepted' | 'pending' | 'rejected';
 const receivedAt = args['received'] ? new Date(args['received']) : new Date();

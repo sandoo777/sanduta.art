@@ -61,6 +61,33 @@ export interface RestoreResult {
  * Restore Engine Class
  */
 export class RestoreEngine {
+  static async restore(backupId: string, mode: RestoreMode): Promise<RestoreResult> {
+    switch (mode) {
+      case RestoreMode.FULL:
+        return this.restoreFull(backupId);
+      case RestoreMode.DATABASE_ONLY:
+        return this.restoreDatabase(backupId);
+      case RestoreMode.FILES_ONLY:
+        return this.restoreFiles(backupId);
+      case RestoreMode.CONFIG_ONLY:
+        return this.restoreConfig(backupId);
+      default:
+        return this.restoreFull(backupId);
+    }
+  }
+
+  static async restoreDatabase(backupId: string): Promise<RestoreResult> {
+    return this.restoreDatabaseOnly(backupId);
+  }
+
+  static async restoreFiles(backupId: string): Promise<RestoreResult> {
+    return this.restoreFilesOnly(backupId);
+  }
+
+  static async restoreConfig(backupId: string): Promise<RestoreResult> {
+    return this.restoreConfigOnly(backupId);
+  }
+
   /**
    * Restore full backup (DB + Files + Config)
    */
@@ -79,13 +106,13 @@ export class RestoreEngine {
       }
 
       // Restore database
-      await this.restoreDatabase(backup);
+      await this.restoreDatabaseFromBackup(backup);
 
       // Restore files
-      await this.restoreFiles(backup);
+      await this.restoreFilesFromBackup(backup);
 
       // Restore config
-      await this.restoreConfig(backup);
+      await this.restoreConfigFromBackup(backup);
 
       const duration = Date.now() - startTime;
 
@@ -106,7 +133,7 @@ export class RestoreEngine {
           config: true,
         },
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Full restore failed', { error, backupId });
 
       return {
@@ -137,7 +164,7 @@ export class RestoreEngine {
         throw new Error(`Backup not found: ${backupId}`);
       }
 
-      await this.restoreDatabase(backup);
+      await this.restoreDatabaseFromBackup(backup);
 
       const duration = Date.now() - startTime;
 
@@ -149,7 +176,7 @@ export class RestoreEngine {
         duration,
         details: { database: true },
       };
-    } catch (_error) {
+    } catch (error) {
       return {
         success: false,
         mode: RestoreMode.DATABASE_ONLY,
@@ -178,7 +205,7 @@ export class RestoreEngine {
         throw new Error(`Backup not found: ${backupId}`);
       }
 
-      await this.restoreFiles(backup);
+      await this.restoreFilesFromBackup(backup);
 
       const duration = Date.now() - startTime;
 
@@ -190,10 +217,48 @@ export class RestoreEngine {
         duration,
         details: { files: true },
       };
-    } catch (_error) {
+    } catch (error) {
       return {
         success: false,
         mode: RestoreMode.FILES_ONLY,
+        backupId,
+        restoredAt: new Date(),
+        duration: Date.now() - startTime,
+        details: {},
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  }
+
+  static async restoreConfigOnly(backupId: string): Promise<RestoreResult> {
+    const startTime = Date.now();
+
+    logger.info('RestoreEngine', 'Starting config restore', { backupId });
+
+    try {
+      const backups = await BackupEngine.listBackups();
+      const backup = backups.find((b) => b.id === backupId);
+
+      if (!backup) {
+        throw new Error(`Backup not found: ${backupId}`);
+      }
+
+      await this.restoreConfigFromBackup(backup);
+
+      const duration = Date.now() - startTime;
+
+      return {
+        success: true,
+        mode: RestoreMode.CONFIG_ONLY,
+        backupId,
+        restoredAt: new Date(),
+        duration,
+        details: { config: true },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        mode: RestoreMode.CONFIG_ONLY,
         backupId,
         restoredAt: new Date(),
         duration: Date.now() - startTime,
@@ -294,7 +359,7 @@ export class RestoreEngine {
         duration,
         details: { granular: restoredItems },
       };
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Granular restore failed', { error, backupId });
 
       return {
@@ -312,7 +377,7 @@ export class RestoreEngine {
   /**
    * Internal: Restore database from backup
    */
-  private static async restoreDatabase(backup: BackupMetadata): Promise<void> {
+  private static async restoreDatabaseFromBackup(backup: BackupMetadata): Promise<void> {
     logger.info('RestoreEngine', 'Restoring database', { backupId: backup.id });
 
     const dbFile = `${backup.path}/database.sql.gz.enc`;
@@ -338,7 +403,7 @@ export class RestoreEngine {
       await fs.unlink(decompressedFile);
 
       logger.info('RestoreEngine', 'Database restored successfully');
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Database restore failed', { error });
       throw error;
     }
@@ -347,7 +412,7 @@ export class RestoreEngine {
   /**
    * Internal: Restore files from backup
    */
-  private static async restoreFiles(backup: BackupMetadata): Promise<void> {
+  private static async restoreFilesFromBackup(backup: BackupMetadata): Promise<void> {
     logger.info('RestoreEngine', 'Restoring files', { backupId: backup.id });
 
     const filesArchive = `${backup.path}/files.tar.gz.enc`;
@@ -370,7 +435,7 @@ export class RestoreEngine {
       await fs.unlink(decompressedArchive);
 
       logger.info('RestoreEngine', 'Files restored successfully');
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Files restore failed', { error });
       throw error;
     }
@@ -379,7 +444,7 @@ export class RestoreEngine {
   /**
    * Internal: Restore config from backup
    */
-  private static async restoreConfig(backup: BackupMetadata): Promise<void> {
+  private static async restoreConfigFromBackup(backup: BackupMetadata): Promise<void> {
     logger.info('RestoreEngine', 'Restoring config', { backupId: backup.id });
 
     const configFile = `${backup.path}/config.json.gz.enc`;
@@ -415,8 +480,8 @@ export class RestoreEngine {
         for (const category of config.categories) {
           await prisma.category.upsert({
             where: { id: category.id },
-            create: category,
-            update: category,
+            create: category as never,
+            update: category as never,
           });
         }
       }
@@ -437,7 +502,7 @@ export class RestoreEngine {
       await fs.unlink(decompressedFile);
 
       logger.info('RestoreEngine', 'Config restored successfully');
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Config restore failed', { error });
       throw error;
     }
@@ -474,7 +539,7 @@ export class RestoreEngine {
 
       logger.info('RestoreEngine', 'Restore test passed', { backupId });
       return true;
-    } catch (_error) {
+    } catch (error) {
       logger.error('RestoreEngine', 'Restore test failed', { error, backupId });
       return false;
     }

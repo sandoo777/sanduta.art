@@ -34,7 +34,7 @@ export interface BackupAlert {
   type: AlertType;
   severity: AlertSeverity;
   message: string;
-  details: Record<string, unknown>;
+  details: unknown;
   timestamp: Date;
 }
 
@@ -43,6 +43,7 @@ export interface BackupAlert {
  */
 export interface BackupHealth {
   healthy: boolean;
+  status: 'healthy' | 'warning' | 'critical';
   lastBackup?: Date;
   totalBackups: number;
   storageUsed: number; // bytes
@@ -150,6 +151,11 @@ export class BackupMonitoring {
 
       const health: BackupHealth = {
         healthy: alerts.filter((a) => a.severity === AlertSeverity.CRITICAL).length === 0,
+        status: alerts.some((a) => a.severity === AlertSeverity.CRITICAL)
+          ? 'critical'
+          : alerts.length > 0
+            ? 'warning'
+            : 'healthy',
         lastBackup: lastBackup ? new Date(lastBackup) : undefined,
         totalBackups,
         storageUsed,
@@ -169,11 +175,12 @@ export class BackupMonitoring {
       });
 
       return health;
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupMonitoring', 'Health check failed', { error });
 
       return {
         healthy: false,
+        status: 'critical',
         totalBackups: 0,
         storageUsed: 0,
         storageAvailable: 0,
@@ -219,7 +226,7 @@ export class BackupMonitoring {
       });
 
       return isValid;
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupMonitoring', 'Integrity check failed', { error, backupId });
       return false;
     }
@@ -270,10 +277,34 @@ export class BackupMonitoring {
       const storageAvailable = parseInt(parts[3], 10);
 
       return { storageUsed, storageAvailable };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupMonitoring', 'Failed to get storage info', { error });
       return { storageUsed: 0, storageAvailable: 0 };
     }
+  }
+
+  static async getStorageStats(): Promise<{
+    storageUsed: number;
+    storageAvailable: number;
+    usagePercent: number;
+    status: 'healthy' | 'warning' | 'critical';
+  }> {
+    const { storageUsed, storageAvailable } = await this.getStorageInfo();
+    const total = storageUsed + storageAvailable;
+    const usagePercent = total > 0 ? (storageUsed / total) * 100 : 0;
+
+    const status = usagePercent > 90
+      ? 'critical'
+      : usagePercent > 80
+        ? 'warning'
+        : 'healthy';
+
+    return {
+      storageUsed,
+      storageAvailable,
+      usagePercent,
+      status,
+    };
   }
 
   /**
@@ -286,7 +317,7 @@ export class BackupMonitoring {
     if (MONITORING_CONFIG.slackWebhookUrl) {
       try {
         await this.sendSlackAlert(alerts);
-      } catch (_error) {
+      } catch (error) {
         logger.error('BackupMonitoring', 'Failed to send Slack alert', { error });
       }
     }

@@ -3,6 +3,13 @@
 import { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 
+interface Category {
+  id: number;
+  name: string;
+  parentId?: number | null;
+  icon?: string;
+}
+
 interface FiltersProps {
   onFilterChange: (filters: FilterState) => void;
   categories: Category[];

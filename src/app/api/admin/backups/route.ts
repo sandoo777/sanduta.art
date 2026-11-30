@@ -5,7 +5,14 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth-helpers';
-import { BackupEngine } from '@/modules/backup/useBackupEngine';
+import { promises as fs } from 'fs';
+import {
+  BackupCategory,
+  BackupEngine,
+  BackupStatus,
+  BackupType,
+  type BackupMetadata,
+} from '@/modules/backup/useBackupEngine';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
 export async function GET(_req: NextRequest) {
@@ -34,42 +41,63 @@ export async function GET(_req: NextRequest) {
  * API: Create Manual Backup
  * POST /api/admin/backups
  */
-export async function POST(_req: NextRequest) {
+export async function POST(req: NextRequest) {
   try {
     // Only ADMIN can create backups
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
 
     const body = await req.json();
-    const { category } = body;
+    const category = (body?.category ?? 'FULL') as BackupCategory;
 
     logger.info('API:Backups', 'Creating manual backup', { userId: user.id, category });
 
-    let result;
+    let backup: BackupMetadata;
     switch (category) {
-      case 'DATABASE':
-        result = await BackupEngine.backupDatabase();
+      case BackupCategory.DATABASE:
+      case BackupCategory.FILES:
+      case BackupCategory.CONFIG:
+      case BackupCategory.LOGS: {
+        const backupId = `manual_${Date.now()}`;
+        const backupPath = `${BackupEngine.getBasePath()}/manual/${backupId}`;
+        await fs.mkdir(backupPath, { recursive: true });
+
+        const partial = category === BackupCategory.DATABASE
+          ? await BackupEngine.backupDatabase(backupPath)
+          : category === BackupCategory.FILES
+            ? await BackupEngine.backupFiles(backupPath)
+            : await BackupEngine.backupConfig(backupPath);
+
+        backup = {
+          id: backupId,
+          type: BackupType.MANUAL,
+          category,
+          status: BackupStatus.COMPLETED,
+          size: partial.size,
+          path: backupPath,
+          encrypted: true,
+          compressed: true,
+          checksum: await BackupEngine.calculateChecksum(backupPath),
+          createdAt: new Date(),
+          completedAt: new Date(),
+        };
+        await BackupEngine.saveMetadata(backup);
         break;
-      case 'FILES':
-        result = await BackupEngine.backupFiles();
-        break;
-      case 'CONFIG':
-        result = await BackupEngine.backupConfig();
-        break;
-      case 'FULL':
+      }
+      case BackupCategory.FULL:
       default:
-        result = await BackupEngine.createFullBackup();
+        backup = await BackupEngine.createFullBackup();
         break;
     }
 
-    if (result.status === 'COMPLETED') {
+    if (backup.status === BackupStatus.COMPLETED) {
       return NextResponse.json({
         success: true,
-        backup: result.metadata,
+        backup,
         message: 'Backup created successfully',
       });
     } else {
-      return createErrorResponse(result.error || 'Backup failed', 500);
+      return createErrorResponse(backup.error || 'Backup failed', 500);
     }
   } catch (err) {
     logApiError('API:Backups', err);

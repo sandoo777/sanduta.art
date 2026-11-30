@@ -1,74 +1,54 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Table } from '@/components/ui/Table';
 import type { Column } from '@/components/ui/Table.types';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { useOrders } from '@/modules/orders/useOrders';
-import { toast } from 'sonner';
-import type { OrderStatus } from '@prisma/client';
-import { Search, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
-
-const PAGE_SIZE = 20;
-
-const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'PENDING', label: 'În așteptare' },
-  { value: 'IN_PREPRODUCTION', label: 'În preproducție' },
-  { value: 'IN_DESIGN', label: 'În design' },
-  { value: 'IN_PRODUCTION', label: 'În producție' },
-  { value: 'IN_PRINTING', label: 'În tipar' },
-  { value: 'QUALITY_CHECK', label: 'Control calitate' },
-  { value: 'READY_FOR_DELIVERY', label: 'Gata de livrare' },
-  { value: 'DELIVERED', label: 'Livrat' },
-  { value: 'CANCELLED', label: 'Anulat' },
-];
-
-interface OrderStats {
-  total: number;
-  byStatus: Record<string, number>;
-  byPayment: Record<string, number>;
-}
-
-interface Pagination {
-  page: number;
-  limit: number;
-  totalCount: number;
-  totalPages: number;
-  hasNextPage: boolean;
-  hasPreviousPage: boolean;
-}
+import { Search, RefreshCw } from 'lucide-react';
+import { fetchUsers } from '@/lib/api/endpoints';
 
 // Helper functions pentru status mapping
-const getStatusVariant = (status: string): 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info' => {
+const getStatusVariant = (status: string) => {
   const variants: Record<string, 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info'> = {
     PENDING: 'warning',
     IN_PREPRODUCTION: 'info',
     IN_DESIGN: 'info',
     IN_PRODUCTION: 'primary',
     IN_PRINTING: 'primary',
-    QUALITY_CHECK: 'info',
+    QUALITY_CHECK: 'warning',
     READY_FOR_DELIVERY: 'success',
     DELIVERED: 'success',
     CANCELLED: 'danger',
   };
-  return variants[status] ?? 'default';
+  return variants[status] || 'default';
 };
 
 const getStatusLabel = (status: string) => {
-  return STATUS_OPTIONS.find((o) => o.value === status)?.label ?? status;
+  const labels: Record<string, string> = {
+    PENDING: 'În așteptare',
+    IN_PREPRODUCTION: 'Preproducție',
+    IN_DESIGN: 'În design',
+    IN_PRODUCTION: 'În producție',
+    IN_PRINTING: 'La imprimare',
+    QUALITY_CHECK: 'Control calitate',
+    READY_FOR_DELIVERY: 'Gata de livrare',
+    DELIVERED: 'Finalizat',
+    CANCELLED: 'Anulat',
+  };
+  return labels[status] || status;
 };
 
-const getPaymentVariant = (status: string): 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info' => {
+const getPaymentVariant = (status: string) => {
   const variants: Record<string, 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info'> = {
     PENDING: 'warning',
     PAID: 'success',
     FAILED: 'danger',
     REFUNDED: 'info',
   };
-  return variants[status] ?? 'default';
+  return variants[status] || 'default';
 };
 
 const getPaymentLabel = (status: string) => {
@@ -78,7 +58,7 @@ const getPaymentLabel = (status: string) => {
     FAILED: 'Eșuat',
     REFUNDED: 'Rambursat',
   };
-  return labels[status] ?? status;
+  return labels[status] || status;
 };
 
 /** Computes per-unit material cost from a MaterialUsage row */
@@ -125,7 +105,13 @@ interface RawApiOrder {
   totalPrice?: number;
   total?: number;
   currency?: string;
-  customer?: { name: string; email: string };
+  customer?: { name: string; email: string; phone?: string };
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  dueDate?: string | null;
+  estimatedDeliveryDate?: string | null;
+  assignedTo?: { id: string; name: string; email: string } | null;
   status: string;
   paymentStatus?: string;
   createdAt: string;
@@ -141,6 +127,10 @@ interface OrderListItem {
   currency: string;
   customerName: string;
   customerEmail: string;
+  customerPhone: string;
+  dueDate: string | null;
+  estimatedDeliveryDate: string | null;
+  assignedTo: { id: string; name: string; email: string } | null;
   status: string;
   paymentStatus: string;
   createdAt: string;
@@ -178,116 +168,187 @@ function aggregateOutsource(jobs: OrderListItem['productionJobs']) {
   return { suppliers, totalSupplierCost, totalProfit };
 }
 
+interface PaginationState {
+  page: number;
+  limit: number;
+  totalCount: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
 export default function OrdersList() {
   const router = useRouter();
-  const { updateStatus } = useOrders();
-
   const [orders, setOrders] = useState<OrderListItem[]>([]);
-  const [pagination, setPagination] = useState<Pagination>({
+  const [filteredOrders, setFilteredOrders] = useState<OrderListItem[]>([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState('all');
+  const [assignedFilter, setAssignedFilter] = useState('all');
+  const [deadlineFilter, setDeadlineFilter] = useState('all');
+  const [responsibleUsers, setResponsibleUsers] = useState<Array<{ id: string; name: string | null }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [, setError] = useState<string | null>(null);
+  const [pagination, setPagination] = useState<PaginationState>({
     page: 1,
-    limit: PAGE_SIZE,
+    limit: 100,
     totalCount: 0,
     totalPages: 1,
     hasNextPage: false,
     hasPreviousPage: false,
   });
-  const [stats, setStats] = useState<OrderStats | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [paymentFilter, setPaymentFilter] = useState('all');
-  const [loading, setLoading] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
-  // Debounce search
-  const searchRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resetAllFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('all');
+    setPaymentFilter('all');
+    setAssignedFilter('all');
+    setDeadlineFilter('all');
+  };
 
-  const fetchOrders = useCallback(async (page = 1, search = searchTerm, status = statusFilter) => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
-      if (search) params.set('search', search);
-      if (status !== 'all') params.set('status', status);
+  const filterOrders = useCallback(() => {
+    let filtered = [...orders];
 
-      const res = await fetch(`/api/admin/orders?${params}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-      const data = await res.json();
-
-      const transformed: OrderListItem[] = (data.orders ?? []).map((order: RawApiOrder) => ({
-        id: order.id,
-        orderNumber: order.orderNumber,
-        total: order.totalPrice ?? order.total ?? 0,
-        currency: order.currency ?? 'MDL',
-        customerName: order.customer?.name ?? order.user?.name ?? 'Necunoscut',
-        customerEmail: order.customer?.email ?? order.user?.email ?? '-',
-        status: order.status,
-        paymentStatus: order.paymentStatus ?? 'PENDING',
-        createdAt: order.createdAt,
-        user: order.user,
-        orderItems: order.orderItems ?? [],
-        productionJobs: order.productionJobs ?? [],
-      }));
-
-      setOrders(transformed);
-      if (data.pagination) setPagination(data.pagination);
-    } catch (err) {
-      console.error('Error fetching orders:', err);
-      toast.error('Eroare la încărcarea comenzilor');
-    } finally {
-      setLoading(false);
+    if (searchTerm) {
+      const term = searchTerm.toLowerCase();
+      filtered = filtered.filter(
+        (order) =>
+          order.id.toLowerCase().includes(term) ||
+          order.orderNumber?.toLowerCase().includes(term) ||
+          order.customerName.toLowerCase().includes(term) ||
+          order.customerEmail.toLowerCase().includes(term) ||
+          order.customerPhone.toLowerCase().includes(term)
+      );
     }
-  }, [searchTerm, statusFilter]);
 
-  const fetchStats = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/orders/stats');
-      if (res.ok) setStats(await res.json());
-    } catch {
-      // stats are non-critical
+    if (statusFilter !== 'all') {
+      filtered = filtered.filter((order) => order.status === statusFilter);
     }
+
+    if (paymentFilter !== 'all') {
+      filtered = filtered.filter((order) => order.paymentStatus === paymentFilter);
+    }
+
+    if (assignedFilter !== 'all') {
+      filtered = filtered.filter((order) => assignedFilter === 'unassigned'
+        ? !order.assignedTo
+        : order.assignedTo?.id === assignedFilter);
+    }
+
+    if (deadlineFilter !== 'all') {
+      const now = new Date();
+      const endOfToday = new Date(now);
+      endOfToday.setHours(23, 59, 59, 999);
+      const startOfToday = new Date(now);
+      startOfToday.setHours(0, 0, 0, 0);
+
+      filtered = filtered.filter((order) => {
+        if (deadlineFilter === 'no_due') return !order.dueDate;
+        if (!order.dueDate) return false;
+        const due = new Date(order.dueDate);
+        if (deadlineFilter === 'overdue') {
+          return due < now && order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
+        }
+        if (deadlineFilter === 'today') return due >= startOfToday && due <= endOfToday;
+        if (deadlineFilter === 'upcoming') return due > endOfToday;
+        return true;
+      });
+    }
+
+    setFilteredOrders(filtered);
+  }, [orders, searchTerm, statusFilter, paymentFilter, assignedFilter, deadlineFilter]);
+
+  useEffect(() => {
+    void fetchUsers({ limit: 100 }).then((response) => {
+      if (response.success && Array.isArray(response.data)) {
+        setResponsibleUsers(response.data.map((user) => ({ id: user.id, name: user.name })));
+      }
+    });
   }, []);
 
   useEffect(() => {
-    fetchOrders(1);
-    fetchStats();
-  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+    const timeout = window.setTimeout(() => {
+      void fetchOrders();
+    }, searchTerm ? 250 : 0);
 
-  // Re-fetch when status filter changes
-  const handleStatusFilter = (value: string) => {
-    setStatusFilter(value);
-    fetchOrders(1, searchTerm, value);
-  };
+    return () => window.clearTimeout(timeout);
+  }, [searchTerm, statusFilter, assignedFilter, deadlineFilter]);
 
-  // Debounced search
-  const handleSearch = (value: string) => {
-    setSearchTerm(value);
-    if (searchRef.current) clearTimeout(searchRef.current);
-    searchRef.current = setTimeout(() => fetchOrders(1, value, statusFilter), 400);
-  };
+  useEffect(() => {
+    filterOrders();
+  }, [filterOrders]);
 
-  const handlePageChange = (newPage: number) => {
-    fetchOrders(newPage);
-  };
+  const fetchOrders = async (overrides?: {
+    search?: string;
+    status?: string;
+    assignedTo?: string;
+    deadline?: string;
+  }) => {
+    setLoading(true);
+    setError(null);
+    
+    try {
+      const effectiveSearch = overrides?.search ?? searchTerm;
+      const effectiveStatus = overrides?.status ?? statusFilter;
+      const effectiveAssigned = overrides?.assignedTo ?? assignedFilter;
+      const effectiveDeadline = overrides?.deadline ?? deadlineFilter;
 
-  const handleQuickStatusChange = async (orderId: string, newStatus: string) => {
-    setUpdatingId(orderId);
-    const result = await updateStatus(orderId, newStatus as OrderStatus);
-    if (result.success) {
-      toast.success('Status actualizat');
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
-      );
-      fetchStats();
-    } else {
-      toast.error('Eroare: ' + result.error);
+      const params = new URLSearchParams({ limit: '100' });
+      if (effectiveSearch.trim()) params.set('search', effectiveSearch.trim());
+      if (effectiveStatus !== 'all') params.set('status', effectiveStatus);
+      if (effectiveAssigned !== 'all') params.set('assignedTo', effectiveAssigned);
+      if (effectiveDeadline !== 'all') params.set('deadline', effectiveDeadline);
+
+      const response = await fetch(`/api/admin/orders?${params.toString()}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch orders: ${response.status}`);
+      }
+
+      const data = await response.json();
+      
+      // Transform data to match OrderListItem interface
+      const transformedOrders: OrderListItem[] = data.orders.map((order: RawApiOrder) => ({
+        id: order.id,
+        orderNumber: order.orderNumber,
+        total: Number(order.totalPrice ?? order.total ?? 0),
+        currency: order.currency || 'MDL',
+        customerName: order.customerName || order.customer?.name || 'Unknown',
+        customerEmail: order.customerEmail || order.customer?.email || 'Unknown',
+        customerPhone: order.customerPhone || order.customer?.phone || '',
+        dueDate: order.dueDate ?? null,
+        estimatedDeliveryDate: order.estimatedDeliveryDate ?? null,
+        assignedTo: order.assignedTo ?? null,
+        status: order.status,
+        paymentStatus: order.paymentStatus || 'PENDING',
+        createdAt: order.createdAt,
+        user: order.user,
+        orderItems: order.orderItems || [],
+        productionJobs: order.productionJobs || [],
+      }));
+
+      setOrders(transformedOrders);
+      setPagination((prev) => ({
+        ...prev,
+        totalCount: data.totalCount,
+        totalPages: data.totalPages,
+        hasNextPage: data.page < data.totalPages,
+        hasPreviousPage: data.page > 1,
+      }));
+
+      if (data.pagination) setPagination(data.pagination);
+    } catch (err) {
+      console.error('Error fetching orders:', err);
+      setError(err instanceof Error ? err.message : 'Failed to fetch orders');
+    } finally {
+      setLoading(false);
     }
-    setUpdatingId(null);
   };
-
-  // Client-side payment filter (lightweight, no extra API call)
-  const displayedOrders = paymentFilter === 'all'
-    ? orders
-    : orders.filter((o) => o.paymentStatus === paymentFilter);
 
   const columns: Column<OrderListItem>[] = [
     {
@@ -329,25 +390,9 @@ export default function OrdersList() {
       label: 'Status',
       sortable: true,
       render: (order) => (
-        <div className="flex flex-col gap-1">
-          <Badge variant={getStatusVariant(order.status)}>
-            {getStatusLabel(order.status)}
-          </Badge>
-          <select
-            value={order.status}
-            disabled={updatingId === order.id}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              e.stopPropagation();
-              handleQuickStatusChange(order.id, e.target.value);
-            }}
-            className="text-xs border border-gray-200 rounded px-1 py-0.5 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50"
-          >
-            {STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
-        </div>
+        <Badge variant={getStatusVariant(order.status)}>
+          {getStatusLabel(order.status)}
+        </Badge>
       ),
     },
     {
@@ -435,198 +480,236 @@ export default function OrdersList() {
       render: (order) => {
         const { suppliers, totalSupplierCost, totalProfit } = aggregateOutsource(order.productionJobs);
         if (suppliers.length === 0) return <span className="text-xs text-gray-400">-</span>;
-
         return (
           <div className="space-y-1">
-            <span className="inline-block rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-              {suppliers[0]}
-            </span>
-            {suppliers.length > 1 && (
-              <span className="text-xs text-gray-400">+{suppliers.length - 1} furnizor(i)</span>
+            {suppliers.slice(0, 2).map((supplier) => (
+              <span
+                key={supplier}
+                className="inline-block rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[11px] font-medium text-blue-700 truncate max-w-[110px]"
+                title={supplier}
+              >
+                {supplier}
+              </span>
+            ))}
+            {suppliers.length > 2 && (
+              <span className="text-xs text-gray-400">+{suppliers.length - 2}</span>
             )}
             <div className="flex flex-wrap gap-1 mt-0.5">
-              <span className="inline-block rounded-full bg-violet-50 border border-violet-200 px-2 py-0.5 text-[11px] font-medium text-violet-700">
-                Cost: {totalSupplierCost.toFixed(2)} MDL
-              </span>
-              <span className="inline-block rounded-full bg-green-50 border border-green-200 px-2 py-0.5 text-[11px] font-medium text-green-700">
-                Profit: {totalProfit.toFixed(2)} MDL
-              </span>
+              {totalSupplierCost > 0 && (
+                <span className="inline-block rounded-full bg-violet-50 border border-violet-200 px-2 py-0.5 text-[11px] font-medium text-violet-700">
+                  {totalSupplierCost.toFixed(2)} MDL
+                </span>
+              )}
+              {totalProfit > 0 && (
+                <span className="inline-block rounded-full bg-green-50 border border-green-200 px-2 py-0.5 text-[11px] font-medium text-green-700">
+                  {totalProfit.toFixed(2)} MDL
+                </span>
+              )}
             </div>
           </div>
         );
       },
     },
     {
-      key: 'createdAt',
-      label: 'Dată',
-      sortable: true,
+      key: 'assignedTo',
+      label: 'Responsabil',
       render: (order) => (
-        <span className="whitespace-nowrap text-sm">
-          {new Date(order.createdAt).toLocaleDateString('ro-RO', {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-          })}
-        </span>
+        <div className="text-sm">
+          {order.assignedTo ? order.assignedTo.name : <span className="text-gray-500">Neatribuit</span>}
+        </div>
       ),
     },
     {
-      key: 'actions',
-      label: 'Acțiuni',
-      align: 'right',
-      render: (order) => (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={(e) => { e.stopPropagation(); router.push(`/admin/orders/${order.id}`); }}
-        >
-          Detalii
-        </Button>
-      ),
+      key: 'createdAt',
+      label: 'Creată la',
+      sortable: true,
+      render: (order) => {
+        const date = new Date(order.createdAt);
+        return <span className="whitespace-nowrap">{date.toLocaleString('ro-RO')}</span>;
+      },
     },
   ];
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Comenzi</h1>
-          <p className="text-sm text-gray-600 mt-1">
-            Gestionează toate comenzile din platformă
-          </p>
+    <div className="p-4 sm:p-6 lg:p-8">
+      <div className="mb-4 flex flex-col gap-4 md:flex-row md:items-center">
+        <h1 className="text-xl font-semibold">Comenzi</h1>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              resetAllFilters();
+              void fetchOrders();
+            }}
+            disabled={loading}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" />
+            Reîncarcă
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              resetAllFilters();
+              void fetchOrders({ search: '', status: 'all', assignedTo: 'all', deadline: 'all' });
+            }}
+            disabled={loading}
+          >
+            Resetează filtrele
+          </Button>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => { fetchOrders(pagination.page); fetchStats(); }}
-          disabled={loading}
-        >
-          <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-          Reîncarcă
-        </Button>
       </div>
 
-      {/* Stats Bar */}
-      {stats && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="bg-white rounded-lg border border-gray-200 p-3 text-center">
-            <div className="text-2xl font-bold text-gray-900">{stats.total}</div>
-            <div className="text-xs text-gray-500 mt-0.5">Total comenzi</div>
-          </div>
-          <div className="bg-amber-50 rounded-lg border border-amber-200 p-3 text-center">
-            <div className="text-2xl font-bold text-amber-700">{stats.byStatus['PENDING'] ?? 0}</div>
-            <div className="text-xs text-amber-600 mt-0.5">În așteptare</div>
-          </div>
-          <div className="bg-blue-50 rounded-lg border border-blue-200 p-3 text-center">
-            <div className="text-2xl font-bold text-blue-700">
-              {(stats.byStatus['IN_PRODUCTION'] ?? 0) + (stats.byStatus['IN_PRINTING'] ?? 0)}
+      <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <label htmlFor="orders-search" className="block text-sm font-medium text-gray-700">Căutare</label>
+          <div className="relative mt-1">
+            <Input
+              id="orders-search"
+              placeholder="Caută după ID, nume client, email..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              disabled={loading}
+            />
+            <div className="absolute inset-y-0 right-0 flex items-center pr-3">
+              <Search className="h-5 w-5 text-gray-400" />
             </div>
-            <div className="text-xs text-blue-600 mt-0.5">În producție</div>
-          </div>
-          <div className="bg-green-50 rounded-lg border border-green-200 p-3 text-center">
-            <div className="text-2xl font-bold text-green-700">{stats.byStatus['DELIVERED'] ?? 0}</div>
-            <div className="text-xs text-green-600 mt-0.5">Livrate</div>
           </div>
         </div>
-      )}
 
-      {/* Filters */}
-      <div className="bg-white rounded-lg border border-gray-200 p-4">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Search */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <Input
-              type="text"
-              placeholder="Caută după ID, număr, nume, email..."
-              value={searchTerm}
-              onChange={(e) => handleSearch(e.target.value)}
-              className="pl-10"
-            />
-          </div>
-
-          {/* Status Filter */}
+        <div>
+          <label htmlFor="orders-status-filter" className="block text-sm font-medium text-gray-700">Status</label>
           <select
+            id="orders-status-filter"
             value={statusFilter}
-            onChange={(e) => handleStatusFilter(e.target.value)}
-            className="px-4 py-2 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            onChange={(e) => setStatusFilter(e.target.value)}
+            disabled={loading}
+            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
           >
-            <option value="all">Toate statusurile</option>
-            {STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
+            <option value="all">Toate</option>
+            <option value="PENDING">În așteptare</option>
+            <option value="IN_PREPRODUCTION">Preproducție</option>
+            <option value="IN_DESIGN">În design</option>
+            <option value="IN_PRODUCTION">În producție</option>
+            <option value="IN_PRINTING">La imprimare</option>
+            <option value="QUALITY_CHECK">Control calitate</option>
+            <option value="READY_FOR_DELIVERY">Gata de livrare</option>
+            <option value="DELIVERED">Finalizat</option>
+            <option value="CANCELLED">Anulat</option>
           </select>
+        </div>
 
-          {/* Payment Filter */}
+        <div>
+          <label htmlFor="orders-payment-filter" className="block text-sm font-medium text-gray-700">Plată</label>
           <select
+            id="orders-payment-filter"
             value={paymentFilter}
             onChange={(e) => setPaymentFilter(e.target.value)}
-            className="px-4 py-2 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            disabled={loading}
+            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
           >
-            <option value="all">Toate plățile</option>
-            <option value="PENDING">Plată în așteptare</option>
+            <option value="all">Toate</option>
+            <option value="PENDING">În așteptare</option>
             <option value="PAID">Plătit</option>
             <option value="FAILED">Eșuat</option>
             <option value="REFUNDED">Rambursat</option>
           </select>
         </div>
 
-        {/* Results count */}
-        <div className="mt-3 text-sm text-gray-600">
-          Pagina {pagination.page} din {pagination.totalPages} &nbsp;·&nbsp;
-          {pagination.totalCount} comenzi total
-          {paymentFilter !== 'all' && ` · ${displayedOrders.length} afișate (filtru plată activ)`}
+        <div>
+          <label htmlFor="orders-assigned-filter" className="block text-sm font-medium text-gray-700">Responsabil</label>
+          <select
+            id="orders-assigned-filter"
+            value={assignedFilter}
+            onChange={(e) => setAssignedFilter(e.target.value)}
+            disabled={loading}
+            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
+          >
+            <option value="all">Toate</option>
+            <option value="unassigned">Neatribuit</option>
+            {responsibleUsers.map((user) => (
+              <option key={user.id} value={user.id}>
+                {user.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="orders-deadline-filter" className="block text-sm font-medium text-gray-700">Termen limită</label>
+          <select
+            id="orders-deadline-filter"
+            value={deadlineFilter}
+            onChange={(e) => setDeadlineFilter(e.target.value)}
+            disabled={loading}
+            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
+          >
+            <option value="all">Toate</option>
+            <option value="no_due">Fără termen</option>
+            <option value="overdue">Depășit</option>
+            <option value="today">Astăzi</option>
+            <option value="upcoming">Viitor</option>
+          </select>
         </div>
       </div>
 
-      {/* Table */}
-      <div className="bg-white rounded-lg border border-gray-200">
+      <div className="mb-4">
         <Table
           columns={columns}
-          data={displayedOrders}
-          rowKey="id"
+          data={filteredOrders}
           loading={loading}
-          loadingMessage="Se încarcă comenzile..."
-          emptyMessage="Nu există comenzi"
-          bordered={false}
-          responsive={true}
-          clientSideSort={true}
+          rowClassName="cursor-pointer transition-colors hover:bg-gray-50"
           onRowClick={(order) => router.push(`/admin/orders/${order.id}`)}
         />
       </div>
 
-      {/* Pagination */}
-      {pagination.totalPages > 1 && (
-        <div className="flex items-center justify-between bg-white rounded-lg border border-gray-200 px-4 py-3">
-          <span className="text-sm text-gray-600">
-            Comenzile {(pagination.page - 1) * PAGE_SIZE + 1}–{Math.min(pagination.page * PAGE_SIZE, pagination.totalCount)} din {pagination.totalCount}
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!pagination.hasPreviousPage || loading}
-              onClick={() => handlePageChange(pagination.page - 1)}
-            >
-              <ChevronLeft className="w-4 h-4" />
-              Anterior
-            </Button>
-            <span className="text-sm font-medium text-gray-700 px-2">
-              {pagination.page} / {pagination.totalPages}
-            </span>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!pagination.hasNextPage || loading}
-              onClick={() => handlePageChange(pagination.page + 1)}
-            >
-              Următor
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-          </div>
+      <div className="flex flex-col items-center justify-between gap-4 sm:flex-row">
+        <div className="text-sm text-gray-500">
+          Afișare {pagination.page * pagination.limit - pagination.limit + 1} -{' '}
+          {pagination.page * pagination.limit} din {pagination.totalCount} comenzi
         </div>
-      )}
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setPagination((prev) => ({ ...prev, page: 1 }));
+              void fetchOrders();
+            }}
+            disabled={loading || pagination.page === 1}
+          >
+            Prima
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setPagination((prev) => ({ ...prev, page: prev.page - 1 }));
+              void fetchOrders();
+            }}
+            disabled={loading || !pagination.hasPreviousPage}
+          >
+            Anterioară
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setPagination((prev) => ({ ...prev, page: prev.page + 1 }));
+              void fetchOrders();
+            }}
+            disabled={loading || !pagination.hasNextPage}
+          >
+            Următoare
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setPagination((prev) => ({ ...prev, page: pagination.totalPages }));
+              void fetchOrders();
+            }}
+            disabled={loading || pagination.page === pagination.totalPages}
+          >
+            Ultima
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

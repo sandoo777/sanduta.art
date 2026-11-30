@@ -23,9 +23,9 @@ export interface PriceBreak {
 }
 
 export interface ProductPricing {
-  type: 'fixed' | 'per_unit' | 'per_sqm' | 'per_weight' | 'formula';
+  type: 'fixed' | 'per_unit' | 'per_sqm' | 'per_weight' | 'formula' | 'custom';
   basePrice: number;
-  priceBreaks: PriceBreak[];
+  priceBreaks?: PriceBreak[];
   formula?: string;
   discounts?: Array<{
     type: 'percentage' | 'fixed';
@@ -35,13 +35,15 @@ export interface ProductPricing {
 }
 
 export interface ProductProduction {
-  operations: Array<{
+  operations?: Array<{
     name: string;
     machineId?: string;
     timeMinutes: number;
     order: number;
   }>;
-  estimatedTime: number;
+  estimatedTime?: number;
+  leadTimeDays?: number;
+  stockQuantity?: number;
   notes?: string;
 }
 
@@ -52,14 +54,17 @@ export interface ProductSEO {
 }
 
 export interface ProductDimensions {
+  width?: number;
+  height?: number;
   widthMin?: number;
   widthMax?: number;
   heightMin?: number;
   heightMax?: number;
-  unit: 'mm' | 'cm' | 'm';
+  unit?: 'mm' | 'cm' | 'm';
+  [key: string]: number | string | boolean | null | undefined;
 }
 
-export interface FullProduct extends Product {
+export type FullProduct = Omit<Product, 'production' | 'options' | 'pricing'> & {
   descriptionShort?: string | null;
   saleUnit: SaleUnit;
   printMethodId?: string | null;
@@ -76,10 +81,10 @@ export interface FullProduct extends Product {
   compatiblePrintMethods: string[];
   compatibleFinishing: string[];
   pricing: ProductPricing;
-  production?: ProductProduction;
+  production?: ProductProduction | null;
   seo?: ProductSEO;
-  images?: Array<{ id?: string; url: string }>;
-}
+  images?: Array<{ url: string; alt?: string; isPrimary?: boolean }>;
+};
 
 export interface CreateFullProductInput {
   // Basic info

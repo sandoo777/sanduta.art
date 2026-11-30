@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
         customerEmail: email
       },
       include: {
-        items: {
+        orderItems: {
           include: {
             product: {
               select: {
@@ -32,8 +32,11 @@ export async function GET(request: NextRequest) {
             }
           }
         },
-        payment: true,
-        delivery: true
+        timeline: {
+          orderBy: {
+            createdAt: 'asc',
+          },
+        },
       }
     });
 
@@ -41,49 +44,61 @@ export async function GET(request: NextRequest) {
       return createErrorResponse('Order not found', 404);
     }
 
-    // Build tracking timeline
+    const statusProgress = [
+      'PENDING',
+      'IN_PREPRODUCTION',
+      'IN_DESIGN',
+      'IN_PRODUCTION',
+      'IN_PRINTING',
+      'QUALITY_CHECK',
+      'READY_FOR_DELIVERY',
+      'DELIVERED',
+    ] as const;
+
+    const currentStatus = order.status;
+    const currentStatusIndex = statusProgress.indexOf(currentStatus as (typeof statusProgress)[number]);
+    const completedThrough = currentStatusIndex === -1 ? -1 : currentStatusIndex;
+
     const timeline = [
       {
         status: 'PENDING',
         label: 'Comandă plasată',
         date: order.createdAt,
-        completed: true
-      },
-      {
-        status: 'CONFIRMED',
-        label: 'Comandă confirmată',
-        date: order.confirmedAt,
-        completed: !!order.confirmedAt
+        completed: true,
       },
       {
         status: 'IN_PRODUCTION',
         label: 'În producție',
-        date: order.productionStartedAt,
-        completed: order.status === 'IN_PRODUCTION' || order.status === 'DELIVERED'
+        date: order.timeline.find((event) => event.eventType === 'status_change')?.createdAt ?? null,
+        completed: completedThrough >= statusProgress.indexOf('IN_PRODUCTION'),
       },
       {
-        status: 'SHIPPED',
-        label: 'Expediată',
-        date: order.shippedAt,
-        completed: order.status === 'DELIVERED'
+        status: 'READY_FOR_DELIVERY',
+        label: 'Pregătită pentru livrare',
+        date: null,
+        completed: completedThrough >= statusProgress.indexOf('READY_FOR_DELIVERY'),
       },
       {
         status: 'DELIVERED',
         label: 'Livrată',
-        date: order.deliveredAt,
-        completed: order.status === 'DELIVERED'
-      }
+        date: null,
+        completed: currentStatus === 'DELIVERED',
+      },
+      {
+        status: 'CANCELLED',
+        label: 'Anulată',
+        date: null,
+        completed: currentStatus === 'CANCELLED',
+      },
     ];
 
     return NextResponse.json({
       order: {
         id: order.id,
         status: order.status,
-        total: order.total,
+        totalPrice: Number(order.totalPrice),
         createdAt: order.createdAt,
-        items: order.items,
-        payment: order.payment,
-        delivery: order.delivery
+        orderItems: order.orderItems,
       },
       timeline
     });

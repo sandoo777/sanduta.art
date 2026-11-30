@@ -13,12 +13,20 @@ import {
   Product,
   ProductVariant,
   ProductImage,
+  ProductAttribute,
+  ProductMaterial,
+  ProductPrintMethod,
+  ProductFinishing,
   Category,
   Customer,
   CustomerNote,
   Material,
   MaterialUsage,
   ProductionJob,
+  Machine,
+  PrintMethod,
+  FinishingOperation,
+  EditorProject,
   UserRole,
   OrderStatus,
   OrderSource,
@@ -91,16 +99,18 @@ export interface UserWithRelations extends User {
 
 export interface OrderWithRelations extends Order {
   customer?: Customer | null;
+  user?: User | null;
   orderItems?: OrderItemWithProduct[];
-  payment?: Payment | null;
-  delivery?: Delivery | null;
   timeline?: OrderTimeline[];
+  notes?: OrderNote[];
   assignedTo?: User | null;
   productionJobs?: ProductionJob[];
   files?: OrderFile[];
   _count?: {
     orderItems: number;
     files: number;
+    timeline: number;
+    notes?: number;
   };
 }
 
@@ -110,13 +120,23 @@ export interface OrderItemWithProduct extends OrderItem {
 }
 
 export interface ProductWithRelations extends Product {
-  category: Category | null;
+  category?: Category | null;
+  defaultPrintMethod?: PrintMethod | null;
+  defaultMaterial?: Material | null;
+  images?: ProductImage[];
   variants?: ProductVariant[];
-  printMethod?: PrintMethod | null;
-  finishingOperations?: FinishingOperation[];
+  attributes?: ProductAttribute[];
+  materials?: ProductMaterial[];
+  printMethods?: ProductPrintMethod[];
+  finishing?: ProductFinishing[];
+  productionJobs?: ProductionJob[];
+  editorProjects?: EditorProject[];
   _count?: {
     variants: number;
     orderItems: number;
+    materials?: number;
+    printMethods?: number;
+    finishing?: number;
   };
 }
 
@@ -176,15 +196,6 @@ export interface MaterialWithRelations extends Material {
 // HELPER TYPES
 // ═══════════════════════════════════════════════════════════════════════════
 
-export interface OrderFile {
-  id: string;
-  url: string;
-  name: string;
-  type: string;
-  size: number;
-  uploadedAt: Date;
-}
-
 export interface MaterialConsumption {
   id: string;
   materialId: string;
@@ -193,12 +204,6 @@ export interface MaterialConsumption {
   jobId: string;
   job?: ProductionJob;
   createdAt: Date;
-}
-
-export interface ProductImage {
-  url: string;
-  alt?: string;
-  isPrimary?: boolean;
 }
 
 export interface Address {

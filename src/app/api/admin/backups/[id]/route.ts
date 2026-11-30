@@ -9,15 +9,18 @@ import { requireRole } from '@/lib/auth-helpers';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
 export async function GET(
-  req: NextRequest,
-  { params }: { params: { id: string } }
+  _req: NextRequest,
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     // Only ADMIN can download backups
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
 
-    const backupId = params.id;
+    const backupId = (await params).id;
+    if (!/^[a-zA-Z0-9_-]+$/.test(backupId)) {
+      return createErrorResponse('Invalid backup id', 400);
+    }
 
     logger.info('API:Backups:Download', 'Downloading backup', {
       userId: user.id,
@@ -29,7 +32,11 @@ export async function GET(
     const { BackupEngine } = await import('@/modules/backup/useBackupEngine');
 
     // Get backup path
-    const backupDir = path.join(BackupEngine['config'].basePath, backupId);
+    const basePath = path.resolve(BackupEngine.getBasePath());
+    const backupDir = path.resolve(basePath, backupId);
+    if (!backupDir.startsWith(basePath)) {
+      return createErrorResponse('Invalid backup id', 400);
+    }
     const archivePath = path.join(backupDir, 'backup.tar.gz.enc');
 
     // Check if backup exists
@@ -58,15 +65,18 @@ export async function GET(
 }
 
 export async function DELETE(
-  req: NextRequest,
-  { params }: { params: { id: string } }
+  _req: NextRequest,
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     // Only ADMIN can delete backups
     const { user, error } = await requireRole(['ADMIN']);
     if (error) return error;
 
-    const backupId = params.id;
+    const backupId = (await params).id;
+    if (!/^[a-zA-Z0-9_-]+$/.test(backupId)) {
+      return createErrorResponse('Invalid backup id', 400);
+    }
 
     logger.info('API:Backups:Delete', 'Deleting backup', {
       userId: user.id,
@@ -78,10 +88,20 @@ export async function DELETE(
     const { BackupEngine } = await import('@/modules/backup/useBackupEngine');
 
     // Get backup path
-    const backupDir = path.join(BackupEngine['config'].basePath, backupId);
+    const basePath = path.resolve(BackupEngine.getBasePath());
+    const backupDir = path.resolve(basePath, backupId);
+    if (!backupDir.startsWith(basePath)) {
+      return createErrorResponse('Invalid backup id', 400);
+    }
+
+    try {
+      await fs.access(backupDir);
+    } catch {
+      return createErrorResponse('Backup not found', 404);
+    }
 
     // Delete backup directory
-    await fs.rm(backupDir, { recursive: true, force: true });
+    await fs.rm(backupDir, { recursive: true, force: false });
 
     logger.info('API:Backups:Delete', 'Backup deleted', { backupId });
 

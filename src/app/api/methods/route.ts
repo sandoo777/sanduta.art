@@ -24,8 +24,8 @@ export async function GET() {
     const methods = await prisma.printMethod.findMany({
       orderBy: { name: 'asc' },
       include: {
-        materials: true,
-        equipment: true,
+        compatibleMaterials: true,
+        compatibleEquipment: true,
       },
     });
 
@@ -80,12 +80,12 @@ export async function POST(request: NextRequest) {
         type: data.type,
         colorMode: data.colorMode ?? null,
         active: data.active,
-        materials: { connect: data.materials.map((id) => ({ id })) },
-        equipment: { connect: data.equipment.map((id) => ({ id })) },
+        compatibleMaterials: { connect: data.materials.map((id) => ({ id })) },
+        compatibleEquipment: { connect: data.equipment.map((id) => ({ id })) },
       },
       include: {
-        materials: true,
-        equipment: true,
+        compatibleMaterials: true,
+        compatibleEquipment: true,
       },
     });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, use } from "react";
 import { ArrowLeft, Edit } from "lucide-react";
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -21,11 +21,12 @@ interface PageProps {
 export default function CustomerDetailsPage({ params }: PageProps) {
   const router = useRouter();
   const { getCustomer, loading } = useCustomers();
+  const resolvedParams = use(params);
+  const customerId = resolvedParams.id;
   
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [activeTab, setActiveTab] = useState<"overview" | "orders" | "notes" | "tags" | "timeline">("overview");
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [customerId, setCustomerId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadCustomer = useCallback(async (id: string) => {
@@ -41,18 +42,14 @@ export default function CustomerDetailsPage({ params }: PageProps) {
 
   // Load params and customer
   useEffect(() => {
-    params.then((p) => {
-      const id = p.id;
-      setCustomerId(id);
-      const timerId = setTimeout(() => {
-        void loadCustomer(id);
-      }, 0);
+    const timerId = setTimeout(() => {
+      void loadCustomer(customerId);
+    }, 0);
 
-      return () => {
-        clearTimeout(timerId);
-      };
-    });
-  }, [loadCustomer, params]);
+    return () => {
+      clearTimeout(timerId);
+    };
+  }, [customerId, loadCustomer]);
 
   // Format date
   const formatDate = (dateString: string | null) => {

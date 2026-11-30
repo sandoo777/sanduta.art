@@ -5,13 +5,13 @@ import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string; noteId: string } }
+  { params }: { params: Promise<{id: string; noteId: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
 
-    const { noteId } = params;
+    const { noteId } = await params;
     const body = await request.json();
     const { content } = body;
 
@@ -76,13 +76,13 @@ export async function PATCH(
 
 export async function DELETE(
   _request: NextRequest,
-  { params }: { params: { id: string; noteId: string } }
+  { params }: { params: Promise<{id: string; noteId: string}> }
 ) {
   try {
     const { user, error } = await requireRole(['ADMIN', 'MANAGER']);
     if (error) return error;
 
-    const { noteId } = params;
+    const { noteId } = await params;
 
     logger.info('API:OrderNotes', 'Deleting note', { 
       userId: user.id, 

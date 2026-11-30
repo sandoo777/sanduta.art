@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withAuth } from "@/lib/auth-middleware";
+import { resolveRouteParamValue } from "@/lib/auth-middleware";
 import { rateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { logAuditAction, AUDIT_ACTIONS } from "@/lib/audit-log";
 
@@ -16,7 +17,11 @@ export const GET = withAuth(
         );
       }
 
-      const { fileId } = await params;
+      const fileId = await resolveRouteParamValue(params, 'fileId');
+
+      if (!fileId) {
+        return NextResponse.json({ error: "Invalid file id" }, { status: 400 });
+      }
 
       const file = await prisma.userFile.findFirst({
         where: { id: fileId, userId: user.id },
@@ -72,7 +77,11 @@ export const DELETE = withAuth(
         );
       }
 
-      const { fileId } = await params;
+      const fileId = await resolveRouteParamValue(params, 'fileId');
+
+      if (!fileId) {
+        return NextResponse.json({ error: "Invalid file id" }, { status: 400 });
+      }
 
       // Ownership verification
       const file = await prisma.userFile.findFirst({

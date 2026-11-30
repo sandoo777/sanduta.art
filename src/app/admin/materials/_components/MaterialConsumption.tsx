@@ -5,9 +5,10 @@ import type { MaterialWithDetails } from "@/modules/materials/types";
 
 interface MaterialConsumptionProps {
   material: MaterialWithDetails;
+  onUpdate?: () => void | Promise<void>;
 }
 
-export function MaterialConsumption({ material }: MaterialConsumptionProps) {
+export function MaterialConsumption({ material, onUpdate }: MaterialConsumptionProps) {
   const resolveConsumptionType = (entry: MaterialWithDetails['consumption'][number]): string => {
     const reference = (entry.job?.name ?? '').toUpperCase();
 
@@ -35,8 +36,17 @@ export function MaterialConsumption({ material }: MaterialConsumptionProps) {
 
   return (
     <div>
-      <div className="mb-6">
+      <div className="mb-6 flex items-center justify-between gap-3">
         <h3 className="text-lg font-semibold text-gray-900">Istoric consum</h3>
+        {onUpdate && (
+          <button
+            type="button"
+            onClick={() => { void onUpdate(); }}
+            className="px-3 py-1.5 text-sm font-medium text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+          >
+            Reîmprospătează
+          </button>
+        )}
       </div>
 
       {material.consumption.length === 0 ? (

@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
+import { Prisma, ProductionPriority, ProductionStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/modules/auth/nextauth";
 import { calculateProductionTime, calculateProductionCost, type EquipmentTypeForCalc } from "@/lib/production-time";
-import { normalizeGlobalProductionCostSettings } from '@/lib/global-cost-settings';
 import { getCompatibleMaterials } from "@/modules/materials/server";
 
 // GET /api/admin/production - List production jobs with filters
@@ -23,11 +23,17 @@ export async function GET(request: NextRequest) {
     const printMethodId = searchParams.get("printMethodId");
     const materialId = searchParams.get("materialId");
 
-    // Build filter object
-    const where: Parameters<typeof prisma.productionJob.findMany>[0]['where'] = {};
-    
-    if (status) where.status = status;
-    if (priority) where.priority = priority;
+    // Build filter object with the real Prisma contract
+    const where: Prisma.ProductionJobWhereInput = {};
+    const statusFilter = status ?? null;
+    const priorityFilter = priority ?? null;
+
+    if (statusFilter && Object.values(ProductionStatus).includes(statusFilter as ProductionStatus)) {
+      where.status = statusFilter as ProductionStatus;
+    }
+    if (priorityFilter && Object.values(ProductionPriority).includes(priorityFilter as ProductionPriority)) {
+      where.priority = priorityFilter as ProductionPriority;
+    }
     if (assignedToId) where.assignedToId = assignedToId;
     if (orderId) where.orderId = orderId;
     if (printMethodId) where.printMethodId = printMethodId;
@@ -196,7 +202,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Produsul selectat nu aparține comenzii" }, { status: 400 });
       }
 
-      selectedProduct = await prisma.product.findUnique({
+      const productRecord = await prisma.product.findUnique({
         where: { id: productId },
         select: {
           id: true,
@@ -210,6 +216,12 @@ export async function POST(request: NextRequest) {
           active: true,
         },
       });
+
+      selectedProduct = productRecord ? {
+        ...productRecord,
+        pricePerM2: productRecord.pricePerM2 == null ? null : Number(productRecord.pricePerM2),
+        pricePerUnit: productRecord.pricePerUnit == null ? null : Number(productRecord.pricePerUnit),
+      } : null;
 
       if (selectedProduct) {
         if (!selectedProduct.active) {
@@ -271,14 +283,6 @@ export async function POST(request: NextRequest) {
       };
     }
 
-    const systemSettings = await prisma.systemSetting.findMany({
-      where: { key: { startsWith: 'production_cost.' } },
-      select: { key: true, value: true },
-    });
-    const globalCostSettings = normalizeGlobalProductionCostSettings(
-      Object.fromEntries(systemSettings.map((setting) => [setting.key, setting.value])),
-    );
-
     // Validate machine + fetch data needed for time+cost calculation (one query)
     let machineCalcData: {
       name: string;
@@ -294,10 +298,6 @@ export async function POST(request: NextRequest) {
       costClickColor: number | null;
       costClickBW: number | null;
       costPerHour: number | null;
-      energyConsumptionKw: number | null;
-      electricityCostPerKwh: number | null;
-      operatorCostPerHour: number | null;
-      globalCostSettings: typeof globalCostSettings;
     } | null = null;
 
     if (machineId && !selectedPrintMethod?.isOutsourced) {
@@ -362,10 +362,6 @@ export async function POST(request: NextRequest) {
         costClickColor:    machine.costClickColor    ? Number(machine.costClickColor)    : null,
         costClickBW:       machine.costClickBW       ? Number(machine.costClickBW)       : null,
         costPerHour:       machine.costPerHour       ? Number(machine.costPerHour)       : null,
-        energyConsumptionKw: machine.energyConsumptionKw ?? null,
-        electricityCostPerKwh: globalCostSettings.electricityCostMdlPerKwh,
-        operatorCostPerHour: globalCostSettings.productionOperatorCostMdlPerHour,
-        globalCostSettings,
       };
     }
 
@@ -428,14 +424,14 @@ export async function POST(request: NextRequest) {
 
       try {
         const costResult = calculateProductionCost(
-          { id: machineId, ...machineCalcData, globalCostSettings },
+          { id: machineId, ...machineCalcData },
           { quantity: parsedQuantity, bwPages: parsedBwPages ?? 0 },
         );
         estimatedCost = costResult.estimatedCost;
 
         // Add indirect consumables cost from print method
         if (resolvedPrintMethodId) {
-          const methodConsumables = await prisma.printMethodConsumable.findMany({
+          const methodConsumables = await prisma.printMethodConsumable?.findMany?.({
             where: { 
               printMethodId: resolvedPrintMethodId,
               active: true,
@@ -444,7 +440,7 @@ export async function POST(request: NextRequest) {
               costPerSqm: true,
               costPerJob: true,
             },
-          });
+          }) ?? [];
 
           let consumablesCost = 0;
           for (const consumable of methodConsumables) {

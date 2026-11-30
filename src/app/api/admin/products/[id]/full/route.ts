@@ -282,7 +282,7 @@ export async function PATCH(
       nextMarkup = null;
     }
 
-    const updateData: Prisma.ProductUpdateInput = {};
+    const updateData: Prisma.ProductUncheckedUpdateInput = {};
 
     if (body.name !== undefined) updateData.name = body.name.trim();
     if (body.slug !== undefined) updateData.slug = body.slug.trim();
@@ -324,18 +324,18 @@ export async function PATCH(
         basePrice: nextFinalPrice ?? body.pricing?.basePrice ?? 0,
         supplierCost: nextSupplierCost,
         markup: nextMarkup,
-      };
+      } as unknown as Prisma.InputJsonValue;
     } else if (nextFinalPrice !== undefined || hasOwnField(rawBody, 'supplierCost') || hasOwnField(rawBody, 'markup')) {
       updateData.pricing = {
         ...(existingPricing ?? {}),
         basePrice: nextFinalPrice ?? Number(existingPricing?.basePrice ?? product.pricePerUnit ?? product.pricePerM2 ?? 0),
         supplierCost: nextSupplierCost,
         markup: nextMarkup,
-      };
+      } as unknown as Prisma.InputJsonValue;
     }
-    if (body.options !== undefined) updateData.options = body.options ?? [];
-    if (body.dimensions !== undefined) updateData.dimensions = body.dimensions ?? null;
-    if (body.production !== undefined) updateData.production = body.production ?? null;
+    if (body.options !== undefined) updateData.options = (body.options ?? []) as unknown as Prisma.InputJsonValue;
+    if (body.dimensions !== undefined) updateData.dimensions = (body.dimensions ?? Prisma.JsonNull) as unknown as Prisma.InputJsonValue;
+    if (body.production !== undefined) updateData.production = (body.production ?? Prisma.JsonNull) as unknown as Prisma.InputJsonValue;
     if (body.seo !== undefined) {
       updateData.metaTitle = body.seo?.metaTitle?.trim() || null;
       updateData.metaDescription = body.seo?.metaDescription?.trim() || null;
@@ -347,7 +347,7 @@ export async function PATCH(
       data: updateData,
     });
 
-    const relationOperations: Promise<unknown>[] = [];
+    const relationOperations: Prisma.PrismaPromise<unknown>[] = [];
 
     if (body.compatibleMaterials) {
       relationOperations.push(prisma.productMaterial.deleteMany({ where: { productId: id } }));

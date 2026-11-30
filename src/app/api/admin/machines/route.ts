@@ -1,46 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { EquipmentType, MachineStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { Prisma, type MachineStatus, type EquipmentType } from '@prisma/client';
+import { normalizeEquipmentType } from '@/modules/machines/types';
 import { validateMachinePayload } from '@/modules/machines/validation';
-
-const EQUIPMENT_TYPES: EquipmentType[] = [
-  'DIGITAL_COLOR',
-  'DIGITAL_MONO',
-  'UV',
-  'LARGE_FORMAT',
-  'DTF',
-  'SUBLIMATION',
-  'OFFSET',
-  'EMBROIDERY',
-  'PLOTTER_CUTTING',
-];
-const MACHINE_STATUSES: MachineStatus[] = ['AVAILABLE', 'BUSY', 'MAINTENANCE'];
-
-type EquipmentConsumableRecord = {
-  machineId: string;
-  materialId: string;
-  consumptionPerSqm: Prisma.Decimal | null;
-  consumptionPerUnit: Prisma.Decimal | null;
-  consumptionPerJob: Prisma.Decimal | null;
-  material: {
-    id: string;
-    name: string;
-    unit: string;
-    stock: number;
-    purchasePrice: Prisma.Decimal | null;
-  };
-};
-
-type SerializedEquipmentConsumable = Omit<EquipmentConsumableRecord, 'consumptionPerSqm' | 'consumptionPerUnit' | 'consumptionPerJob' | 'material'> & {
-  consumptionPerSqm: number | null;
-  consumptionPerUnit: number | null;
-  consumptionPerJob: number | null;
-  material: EquipmentConsumableRecord['material'] & {
-    purchasePrice: number | null;
-  };
-};
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -51,13 +15,6 @@ function serializeMachine(
   const n = (v: unknown) => (v != null ? Number(v) : null);
   return {
     ...machine,
-    maxWidth:            n(machine.maxWidth),
-    maxHeight:           n(machine.maxHeight),
-    purchaseCostMdl:     n(machine.purchaseCostMdl),
-    expectedLifetimePages: n(machine.expectedLifetimePages),
-    electricityCostPerKwh: n(machine.electricityCostPerKwh),
-    maxGramWeight:       n(machine.maxGramWeight),
-    speedPpm:            n(machine.speedPpm),
     costPerHour:         n(machine.costPerHour),
     speedM2PerHour:      n(machine.speedM2PerHour),
     inkPerM2:            n(machine.inkPerM2),
@@ -67,6 +24,10 @@ function serializeMachine(
     maintCostPerM2:      n(machine.maintCostPerM2),
     operatorCostPerHour: n(machine.operatorCostPerHour),
     energyConsumptionKw: n(machine.energyConsumptionKw),
+    printMarginsMm:      n(machine.printMarginsMm),
+    purchaseCostMdl:     n(machine.purchaseCostMdl),
+    expectedLifetimePages: machine.expectedLifetimePages != null ? Number(machine.expectedLifetimePages) : null,
+    electricityCostPerKwh: n(machine.electricityCostPerKwh),
     costClickColor:      n(machine.costClickColor),
     costClickBW:         n(machine.costClickBW),
     servicePerClick:     n(machine.servicePerClick),
@@ -132,7 +93,7 @@ async function validateMaterialIds(ids: string[]): Promise<string | null> {
 
 async function enrichWithConsumables<T extends { id: string }>(
   machines: T[]
-): Promise<(T & { consumables: SerializedEquipmentConsumable[] })[]> {
+): Promise<(T & { consumables: Array<Record<string, unknown>> })[]> {
   const machineIds = machines.map((m) => m.id);
   const consumables = machineIds.length > 0
     ? await prisma.equipmentConsumable.findMany({
@@ -151,8 +112,8 @@ async function enrichWithConsumables<T extends { id: string }>(
       })
     : [];
   
-  const byMachineId = new Map<string, SerializedEquipmentConsumable[]>();
-  consumables.forEach((c: EquipmentConsumableRecord) => {
+  const byMachineId = new Map<string, Array<Record<string, unknown>>>();
+  consumables.forEach((c) => {
     if (!byMachineId.has(c.machineId)) {
       byMachineId.set(c.machineId, []);
     }
@@ -178,6 +139,26 @@ function validateByType(body: Record<string, unknown>): string | null {
   return validateMachinePayload(body);
 }
 
+async function validateMachineCatalogAssociation(
+  catalogItemId: unknown,
+  options?: { required?: boolean }
+): Promise<string | null> {
+  const required = options?.required === true;
+  if (catalogItemId == null || catalogItemId === '') {
+    return required ? 'Asocierea cu tipul echipamentului este obligatorie pentru un utilaj nou.' : null;
+  }
+  if (typeof catalogItemId !== 'string') return 'Asocierea cu tipul echipamentului este invalidă.';
+
+  const item = await prisma.equipmentTypeCatalogItem.findUnique({
+    where: { id: catalogItemId },
+    select: { id: true, code: true, kind: true, isActive: true },
+  });
+  if (!item) return 'Tipul echipamentului selectat nu există.';
+  if (!item.isActive) return 'Tipul echipamentului selectat este arhivat.';
+  if (item.kind !== 'EQUIPMENT_TYPE') return 'Părinte FAMILY/GROUP nu poate primi utilaje fizice.';
+  return null;
+}
+
 // ─── GET /api/admin/machines ─────────────────────────────────────────────────
 
 export async function GET() {
@@ -188,6 +169,7 @@ export async function GET() {
     }
 
     const machines = await prisma.machine.findMany({
+      include: { equipmentTypeCatalogItem: true },
       orderBy: [{ active: 'desc' }, { name: 'asc' }],
     });
 
@@ -205,7 +187,7 @@ export async function GET() {
       enrichedWithConsumables.map((m) => {
         const pm = (m as unknown as { compatiblePrintMethods: { id: string; name: string; type: string }[] }).compatiblePrintMethods;
         const mat = (m as unknown as { compatibleMaterials: { id: string; name: string; unit: string }[] }).compatibleMaterials;
-        const cons = (m as unknown as { consumables: SerializedEquipmentConsumable[] }).consumables;
+        const cons = (m as unknown as { consumables: Array<Record<string, unknown>> }).consumables;
         return { 
           ...serializeMachine(m as unknown as Record<string, unknown>, pm), 
           compatibleMaterials: mat,
@@ -235,7 +217,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Numele și tipul sunt obligatorii' }, { status: 400 });
     }
 
-    const validationError = validateByType(body);
+    const validationError = validateMachinePayload(body);
     if (validationError) {
       return NextResponse.json({ error: validationError }, { status: 422 });
     }
@@ -252,31 +234,42 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: matIdsError }, { status: 422 });
     }
 
+    const byTypeError = validateByType(body);
+    if (byTypeError) {
+      return NextResponse.json({ error: byTypeError }, { status: 422 });
+    }
+
     const {
       equipmentType, status,
       costPerHour, speed, maxWidth, maxHeight,
       operatorCostPerHour, energyConsumptionKw,
       speedM2PerHour, inkPerM2, materialPerM2, headAmortPerM2, printerAmortPerM2, maintCostPerM2,
       costClickColor, costClickBW, servicePerClick, maxFormat, maxGramWeight, speedPpm,
+      printMarginsMm, purchaseCostMdl, expectedLifetimePages, electricityCostPerKwh,
+      speedProfiles, maintenanceComponents, tonerConsumables,
       compatibleMaterialIds, compatiblePrintMethodIds,
-      description, notes, lastMaintenance, active,
+      description, notes, lastMaintenance, active, equipmentTypeCatalogItemId,
     } = body as Record<string, unknown>;
 
     const n = (v: unknown) => (v != null ? Number(v) : null);
     const arr = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
-    const resolvedEquipmentType: EquipmentType = EQUIPMENT_TYPES.includes(equipmentType as EquipmentType)
-      ? (equipmentType as EquipmentType)
-      : 'DIGITAL_COLOR';
-    const resolvedStatus: MachineStatus = MACHINE_STATUSES.includes(status as MachineStatus)
-      ? (status as MachineStatus)
-      : 'AVAILABLE';
+    const normalizedEquipmentType = normalizeEquipmentType(String(equipmentType ?? 'DIGITAL_COLOR')) as EquipmentType;
+    const normalizedStatus = (status === 'AVAILABLE' || status === 'BUSY' || status === 'MAINTENANCE') ? status as MachineStatus : 'AVAILABLE';
+
+    const catalogAssociationError = await validateMachineCatalogAssociation(
+      equipmentTypeCatalogItemId,
+      { required: true }
+    );
+    if (catalogAssociationError) {
+      return NextResponse.json({ error: catalogAssociationError }, { status: 422 });
+    }
 
     const machine = await prisma.machine.create({
       data: {
         name: name as string,
         type: type as string,
-        equipmentType: resolvedEquipmentType,
-        status: resolvedStatus,
+        equipmentType: normalizedEquipmentType,
+        status: normalizedStatus,
         costPerHour:         n(costPerHour),
         speed:               (speed as string) ?? null,
         maxWidth:            n(maxWidth),
@@ -295,12 +288,20 @@ export async function POST(request: NextRequest) {
         maxFormat:           (maxFormat as string) || null,
         maxGramWeight:       n(maxGramWeight) != null ? Math.round(n(maxGramWeight)!) : null,
         speedPpm:            n(speedPpm) != null ? Math.round(n(speedPpm)!) : null,
+        printMarginsMm:      n(printMarginsMm),
+        purchaseCostMdl:     n(purchaseCostMdl),
+        expectedLifetimePages: n(expectedLifetimePages) != null ? Math.round(n(expectedLifetimePages)!) : null,
+        electricityCostPerKwh: n(electricityCostPerKwh),
+        ...(Array.isArray(speedProfiles) ? { speedProfiles: speedProfiles as unknown as Prisma.JsonArray } : {}),
+        ...(Array.isArray(maintenanceComponents) ? { maintenanceComponents: maintenanceComponents as unknown as Prisma.JsonArray } : {}),
+        ...(Array.isArray(tonerConsumables) ? { tonerConsumables: tonerConsumables as unknown as Prisma.JsonArray } : {}),
         compatibleMaterialIds:    arr(compatibleMaterialIds),
         compatiblePrintMethodIds: arr(compatiblePrintMethodIds),
         description: (description as string) ?? null,
         notes:       (notes as string) ?? null,
         lastMaintenance: lastMaintenance ? new Date(lastMaintenance as string) : null,
         active: active !== undefined ? Boolean(active) : true,
+        equipmentTypeCatalogItemId: typeof equipmentTypeCatalogItemId === 'string' ? equipmentTypeCatalogItemId : null,
       },
     });
 

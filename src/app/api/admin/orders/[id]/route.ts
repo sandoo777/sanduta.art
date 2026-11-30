@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { withRole } from "@/lib/auth-middleware";
+import { resolveRouteParamValue, withRole } from "@/lib/auth-middleware";
 import { UserRole, OrderStatus, PaymentStatus } from "@prisma/client";
 import { rateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { validateInput } from "@/lib/validation";
 import { logAuditAction, AUDIT_ACTIONS } from "@/lib/audit-log";
+import { applyOrderStatusTransition, canTransitionOrderStatus } from "@/lib/order-status-transitions";
 import { z } from "zod";
 
 function normalizeOutsourceJob<T extends {
-  printMethod?: { isOutsourced?: boolean | null; markup?: number | null } | null;
-  outsourcedCost?: number | string | null;
-  outsourcedProfit?: number | string | null;
-  estimatedCost?: number | string | null;
+  printMethod?: { isOutsourced?: boolean | null; markup?: unknown } | null;
+  outsourcedCost?: unknown;
+  outsourcedProfit?: unknown;
+  estimatedCost?: unknown;
 }>(job: T): T {
   if (!job?.printMethod?.isOutsourced) {
     return {
@@ -56,7 +57,7 @@ export const GET = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
 
       const order = await prisma.order.findUnique({
         where: { id: id },
@@ -131,9 +132,8 @@ export const GET = withRole(
                       id: true,
                       name: true,
                       category: { select: { id: true, name: true } },
-                      pricePerSqm: true,
-                      pricePerMeter: true,
-                      pricePerUnit: true,
+                          purchasePrice: true,
+                          salePrice: true,
                     },
                   },
                 },
@@ -189,7 +189,7 @@ export const PATCH = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
       const body = await request.json();
 
       // Validate input
@@ -223,6 +223,13 @@ export const PATCH = withRole(
         );
       }
 
+      if (status && status !== existingOrder.status && !canTransitionOrderStatus(existingOrder.status, status, existingOrder.paymentStatus)) {
+        return NextResponse.json(
+          { error: `Invalid transition from ${existingOrder.status} to ${status}` },
+          { status: 400 }
+        );
+      }
+
       // Validate assignedToUser if provided
       if (assignedToUserId) {
         const assignedUser = await prisma.user.findUnique({
@@ -253,6 +260,18 @@ export const PATCH = withRole(
         status === 'DELIVERED' || status === 'CANCELLED';
 
       const order = await prisma.$transaction(async (tx) => {
+        const nextStatus = status ?? existingOrder.status;
+        const nextPaymentStatus = paymentStatus ?? existingOrder.paymentStatus;
+
+        if (status !== undefined || paymentStatus !== undefined) {
+          await applyOrderStatusTransition({
+            orderId: id,
+            nextStatus,
+            paymentStatus: nextPaymentStatus,
+            tx,
+          });
+        }
+
         // Free machines from active production jobs when order is finalized
         if (isTerminalStatus) {
           const activeJobs = await tx.productionJob.findMany({
@@ -280,7 +299,11 @@ export const PATCH = withRole(
 
         return tx.order.update({
           where: { id: id },
-          data: updateData,
+          data: {
+            ...updateData,
+            status: undefined,
+            paymentStatus: undefined,
+          },
           include: {
             customer: true,
             assignedTo: {
@@ -388,7 +411,7 @@ export const DELETE = withRole(
         );
       }
 
-      const { id } = await params;
+      const id = await resolveRouteParamValue(params, 'id');
 
       // Check if order exists
       const order = await prisma.order.findUnique({

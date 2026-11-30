@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
+import { Prisma } from '@prisma/client';
 import { authOptions } from '@/modules/auth/nextauth';
 import { prisma } from '@/lib/prisma';
 import { serializeFullProduct } from './utils';
@@ -262,8 +263,8 @@ export async function POST(req: NextRequest) {
         printMethodId: body.printMethodId || null,
         materialId: isOutsourced ? null : (body.materialId || null),
         active: body.active,
-        options: body.options && body.options.length > 0 ? body.options : [],
-        dimensions: body.dimensions ?? null,
+        options: (body.options && body.options.length > 0 ? body.options : []) as unknown as Prisma.InputJsonValue,
+        dimensions: (body.dimensions ?? Prisma.JsonNull) as unknown as Prisma.InputJsonValue,
         pricing: {
           ...body.pricing,
           basePrice: finalPrice,
@@ -276,8 +277,8 @@ export async function POST(req: NextRequest) {
                 supplierCost: null,
                 markup: null,
               }),
-        },
-        production: body.production ?? null,
+        } as unknown as Prisma.InputJsonValue,
+        production: (body.production ?? Prisma.JsonNull) as unknown as Prisma.InputJsonValue,
         metaTitle: body.seo?.metaTitle?.trim() || null,
         metaDescription: body.seo?.metaDescription?.trim() || null,
         ogImage: body.seo?.ogImage?.trim() || null,
@@ -285,7 +286,7 @@ export async function POST(req: NextRequest) {
     });
 
     const images = normalizeImages(body.images);
-    const relationOperations: Promise<unknown>[] = [];
+    const relationOperations: Prisma.PrismaPromise<unknown>[] = [];
 
     if (images.length > 0) {
       relationOperations.push(

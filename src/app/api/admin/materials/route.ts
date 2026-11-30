@@ -77,9 +77,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(material, { status: 201 });
   } catch (error) {
     if (error instanceof MaterialApiValidationError) {
-      return error.errors.length > 0
-        ? NextResponse.json(error.errors, { status: error.status })
-        : createErrorResponse(error.message, error.status);
+      const details = Array.isArray(error.errors) && error.errors.length > 0
+        ? error.errors
+        : [{ field: '_general', message: error.message }];
+      return NextResponse.json(details, { status: error.status });
     }
 
     logApiError('API:Admin:Materials', error);

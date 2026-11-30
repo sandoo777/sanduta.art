@@ -23,7 +23,7 @@ export default function RevokeAccess() {
       setTimeout(() => {
         signOut({ callbackUrl: '/' });
       }, 1000);
-    } catch (_error) {
+    } catch (error) {
       console.error('Error revoking access:', error);
       setIsRevoking(false);
     }

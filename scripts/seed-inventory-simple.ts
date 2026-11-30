@@ -9,28 +9,55 @@ async function main() {
   // Materials
   console.log('📦 Adding Materials...');
   const materials = [
-    { name: 'Hârtie Foto Lucioasă', sku: 'PHOTO-GLOSS-260', unit: 'm²', stock: 50, minStock: 10, costPerUnit: 25.50, notes: '260gsm, finish glossy' },
-    { name: 'Hârtie Foto Mată', sku: 'PHOTO-MATT-260', unit: 'm²', stock: 45, minStock: 10, costPerUnit: 24.00, notes: '260gsm, finish matt' },
-    { name: 'Hârtie Offset 90g', sku: 'OFFSET-90', unit: 'm²', stock: 200, minStock: 50, costPerUnit: 5.50, notes: '90gsm, alb' },
-    { name: 'Hârtie Offset 120g', sku: 'OFFSET-120', unit: 'm²', stock: 150, minStock: 30, costPerUnit: 7.80, notes: '120gsm, alb' },
-    { name: 'Hârtie Offset 160g', sku: 'OFFSET-160', unit: 'm²', stock: 100, minStock: 20, costPerUnit: 10.50, notes: '160gsm, alb' },
-    { name: 'Carton 250g', sku: 'CARD-250', unit: 'm²', stock: 80, minStock: 15, costPerUnit: 15.00, notes: '250gsm, rigid' },
-    { name: 'Carton 300g', sku: 'CARD-300', unit: 'm²', stock: 60, minStock: 10, costPerUnit: 18.50, notes: '300gsm, rigid' },
-    { name: 'Autocolant PVC', sku: 'VINYL-PVC', unit: 'm²', stock: 40, minStock: 10, costPerUnit: 35.00, notes: 'PVC impermeabil' },
-    { name: 'Canvas', sku: 'CANVAS-380', unit: 'm²', stock: 30, minStock: 5, costPerUnit: 45.00, notes: '380gsm, pânză' },
-    { name: 'Hârtie Magnetică', sku: 'MAGNETIC-SHEET', unit: 'm²', stock: 20, minStock: 5, costPerUnit: 55.00, notes: 'Folie magnetică' },
-    { name: 'Hârtie Reciclabilă', sku: 'RECYCLED-100', unit: 'm²', stock: 70, minStock: 15, costPerUnit: 8.00, notes: '100gsm, kraft' },
-    { name: 'Hârtie Colorată', sku: 'COLOR-MIX-120', unit: 'm²', stock: 50, minStock: 10, costPerUnit: 9.50, notes: '120gsm, diverse culori' },
-    { name: 'Hârtie Transparentă', sku: 'TRANSPARENT-100', unit: 'm²', stock: 25, minStock: 5, costPerUnit: 22.00, notes: '100gsm, translucidă' },
-    { name: 'Hârtie Termică', sku: 'THERMAL-80', unit: 'm²', stock: 60, minStock: 15, costPerUnit: 12.00, notes: '80gsm, termică' },
+    { name: 'Hârtie Foto Lucioasă', sku: 'PHOTO-GLOSS-260', unit: 'm2' as const, stock: 50, minStock: 10, costPerUnit: 25.50, notes: '260gsm, finish glossy' },
+    { name: 'Hârtie Foto Mată', sku: 'PHOTO-MATT-260', unit: 'm2' as const, stock: 45, minStock: 10, costPerUnit: 24.00, notes: '260gsm, finish matt' },
+    { name: 'Hârtie Offset 90g', sku: 'OFFSET-90', unit: 'm2' as const, stock: 200, minStock: 50, costPerUnit: 5.50, notes: '90gsm, alb' },
+    { name: 'Hârtie Offset 120g', sku: 'OFFSET-120', unit: 'm2' as const, stock: 150, minStock: 30, costPerUnit: 7.80, notes: '120gsm, alb' },
+    { name: 'Hârtie Offset 160g', sku: 'OFFSET-160', unit: 'm2' as const, stock: 100, minStock: 20, costPerUnit: 10.50, notes: '160gsm, alb' },
+    { name: 'Carton 250g', sku: 'CARD-250', unit: 'm2' as const, stock: 80, minStock: 15, costPerUnit: 15.00, notes: '250gsm, rigid' },
+    { name: 'Carton 300g', sku: 'CARD-300', unit: 'm2' as const, stock: 60, minStock: 10, costPerUnit: 18.50, notes: '300gsm, rigid' },
+    { name: 'Autocolant PVC', sku: 'VINYL-PVC', unit: 'm2' as const, stock: 40, minStock: 10, costPerUnit: 35.00, notes: 'PVC impermeabil' },
+    { name: 'Canvas', sku: 'CANVAS-380', unit: 'm2' as const, stock: 30, minStock: 5, costPerUnit: 45.00, notes: '380gsm, pânză' },
+    { name: 'Hârtie Magnetică', sku: 'MAGNETIC-SHEET', unit: 'm2' as const, stock: 20, minStock: 5, costPerUnit: 55.00, notes: 'Folie magnetică' },
+    { name: 'Hârtie Reciclabilă', sku: 'RECYCLED-100', unit: 'm2' as const, stock: 70, minStock: 15, costPerUnit: 8.00, notes: '100gsm, kraft' },
+    { name: 'Hârtie Colorată', sku: 'COLOR-MIX-120', unit: 'm2' as const, stock: 50, minStock: 10, costPerUnit: 9.50, notes: '120gsm, diverse culori' },
+    { name: 'Hârtie Transparentă', sku: 'TRANSPARENT-100', unit: 'm2' as const, stock: 25, minStock: 5, costPerUnit: 22.00, notes: '100gsm, translucidă' },
+    { name: 'Hârtie Termică', sku: 'THERMAL-80', unit: 'm2' as const, stock: 60, minStock: 15, costPerUnit: 12.00, notes: '80gsm, termică' },
   ];
 
+  const defaultCategory = await prisma.materialCategory.findFirst({
+    where: { active: true },
+    orderBy: { createdAt: 'asc' },
+  }) ?? await prisma.materialCategory.create({
+    data: {
+      name: 'Seed Inventory Simple',
+      description: 'Fallback category for simple inventory seeding',
+      active: true,
+    },
+  });
+
   for (const m of materials) {
-    await prisma.material.upsert({
-      where: { sku: m.sku },
-      update: m,
-      create: m,
-    });
+    const existing = await prisma.material.findFirst({ where: { sku: m.sku } });
+    const data = {
+      name: m.name,
+      sku: m.sku,
+      category: { connect: { id: defaultCategory.id } },
+      unit: m.unit,
+      stock: m.stock,
+      minStock: m.minStock,
+      notes: m.notes,
+      active: true,
+      consumptionType: 'AREA_BASED' as const,
+      salePrice: m.costPerUnit,
+      purchasePrice: m.costPerUnit,
+      wastePercent: 0,
+    };
+
+    if (existing) {
+      await prisma.material.update({ where: { id: existing.id }, data });
+    } else {
+      await prisma.material.create({ data });
+    }
     console.log(`  ✓ ${m.name}`);
   }
 

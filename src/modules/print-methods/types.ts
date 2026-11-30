@@ -45,6 +45,7 @@ export interface PrintMethodWithRelations extends PrintMethod {
     compatibleMaterials: number;
     compatibleEquipment: number;
     consumables: number;
+    productionJobs: number;
   };
 }
 
@@ -64,7 +65,7 @@ export interface PrintMethodConsumable {
     name: string;
     unit: string;
     stock: number;
-    pricePerUnit: number | null;
+    salePrice: number | null;
   };
 }
 

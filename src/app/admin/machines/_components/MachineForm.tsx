@@ -22,13 +22,24 @@ interface MachineFormProps {
   machine?: Machine;
   onSubmit: (data: MachineFormData) => Promise<void>;
   onClose: () => void;
+  initialType?: string;
+  initialEquipmentType?: import('@/modules/machines/types').EquipmentType;
+  initialEquipmentTypeCatalogItemId?: string;
 }
 
-type FormTab = 'GENERAL' | 'COMPATIBILITIES' | 'TECHNICAL' | 'MAINTENANCE';
+type FormTab = 'GENERAL' | 'COMPATIBILITIES' | 'TECHNICAL' | 'CONSUMABLES' | 'MAINTENANCE';
 
 type SpeedProfileRow = { minWeight: number; maxWeight: number; speedPpm: number };
 type MaintenanceRow = { name: string; cost: number; expectedLifetimePages: number };
 type MaterialOption = { id: string; name: string; purchasePrice: number | null };
+type CatalogTypeOption = {
+  id: string;
+  code: string;
+  name: string;
+  kind: 'FAMILY' | 'GROUP' | 'EQUIPMENT_TYPE';
+  parentId?: string | null;
+  isActive: boolean;
+};
 
 function parseNumber(value: unknown, fallback = 0): number {
   const parsed = Number(value);
@@ -153,7 +164,7 @@ function SectionHeading({ title, description }: { title: string; description: st
   );
 }
 
-export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
+export function MachineForm({ machine, onSubmit, onClose, initialType, initialEquipmentType, initialEquipmentTypeCatalogItemId }: MachineFormProps) {
   const [activeTab, setActiveTab] = useState<FormTab>('GENERAL');
   const [electricityCostPerKwh, setElectricityCostPerKwh] = useState(2.4);
   const [operatorCostFromSettings, setOperatorCostFromSettings] = useState(20);
@@ -168,14 +179,17 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
   const [materials, setMaterials] = useState<MaterialOption[]>([]);
   const [selectedMaterialByRow, setSelectedMaterialByRow] = useState<Record<number, MaterialOption | null>>({});
   const [pickerRowIndex, setPickerRowIndex] = useState<number | null>(null);
+  const [catalogEquipmentTypes, setCatalogEquipmentTypes] = useState<CatalogTypeOption[]>([]);
+  const [showPersistentTypePicker, setShowPersistentTypePicker] = useState(false);
+  const [persistentTypeQuery, setPersistentTypeQuery] = useState('');
   const { getSystemSettings } = useSettings();
 
   const form = useForm<MachineFormInput, unknown, MachineFormData>({
     resolver: zodResolver(machineFormSchema),
     defaultValues: {
       name:          machine?.name          ?? '',
-      type:          machine?.type          ?? 'Digital Printer',
-      equipmentType: machine?.equipmentType ?? 'DIGITAL_COLOR',
+      type:          machine?.type          ?? initialType          ?? 'Digital Printer',
+      equipmentType: machine?.equipmentType ?? initialEquipmentType ?? 'DIGITAL_COLOR',
       status:        machine?.status        ?? 'AVAILABLE',
       speed:         machine?.speed         ?? '',
       maxWidth:      machine?.maxWidth      ?? null,
@@ -198,6 +212,7 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
       compatibleMaterialIds:    machine?.compatibleMaterialIds    ?? [],
       compatiblePrintMethodIds: machine?.compatiblePrintMethodIds ?? [],
       active: machine?.active ?? true,
+      equipmentTypeCatalogItemId: machine?.equipmentTypeCatalogItemId ?? initialEquipmentTypeCatalogItemId ?? null,
     },
   });
 
@@ -214,6 +229,14 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
   };
 
   const handleFormSubmit = async (data: MachineFormData) => {
+    if (!machine && !data.equipmentTypeCatalogItemId) {
+      form.setError('equipmentTypeCatalogItemId', {
+        type: 'manual',
+        message: 'Asocierea la un tip activ din arbore este obligatorie pentru un utilaj nou.',
+      });
+      return;
+    }
+
     const payload = {
       ...data,
       speedProfiles,
@@ -288,8 +311,43 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
     void loadMaterials();
   }, [activeTab, isDigitalEquipment]);
 
+  useEffect(() => {
+    fetch('/api/admin/equipment-types', { credentials: 'include' })
+      .then((response) => response.ok ? response.json() : [])
+      .then((items) => setCatalogEquipmentTypes(Array.isArray(items) ? items : []))
+      .catch(() => setCatalogEquipmentTypes([]));
+  }, []);
+
   const technicalMethodTypes = Object.entries(EQUIPMENT_TYPE_CONFIG)
     .map(([key, cfg]) => ({ key, label: cfg.label, description: cfg.description }));
+
+  const catalogTypeById = useMemo(() => new Map(catalogEquipmentTypes.map((item) => [item.id, item])), [catalogEquipmentTypes]);
+
+  const getCatalogTypePath = (id: string | null | undefined): string => {
+    if (!id) return 'Neclasificat';
+    const names: string[] = [];
+    let current = catalogTypeById.get(id);
+    while (current) {
+      names.unshift(current.name);
+      current = current.parentId ? catalogTypeById.get(current.parentId) : undefined;
+    }
+    return names.length > 0 ? names.join(' / ') : 'Neclasificat';
+  };
+
+  const selectablePersistentTypes = useMemo(() => {
+    const normalized = persistentTypeQuery.trim().toLowerCase();
+    const activeTypeNodes = catalogEquipmentTypes.filter((item) => item.kind === 'EQUIPMENT_TYPE' && item.isActive);
+    if (!normalized) return activeTypeNodes;
+
+    return activeTypeNodes.filter((item) => {
+      const path = getCatalogTypePath(item.id);
+      return `${item.name} ${item.code} ${path}`.toLowerCase().includes(normalized);
+    });
+  }, [catalogEquipmentTypes, persistentTypeQuery]);
+
+  const selectedPersistentTypeId = form.watch('equipmentTypeCatalogItemId');
+  const selectedPersistentType = selectedPersistentTypeId ? catalogTypeById.get(selectedPersistentTypeId) : null;
+  const selectedPersistentTypePath = selectedPersistentType ? getCatalogTypePath(selectedPersistentType.id) : 'Neclasificat';
 
   const defaultMaintenanceDate = (() => {
     if (!machine?.lastMaintenance) return null;
@@ -352,7 +410,7 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg max-w-3xl w-full max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-y-auto shadow-2xl">
         {/* Header */}
         <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
           <div>
@@ -371,9 +429,10 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
         <Form form={form} onSubmit={handleFormSubmit} className="p-6 space-y-6">
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => setActiveTab('GENERAL')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'GENERAL' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>General</button>
-            <button type="button" onClick={() => setActiveTab('COMPATIBILITIES')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'COMPATIBILITIES' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Compatibilities</button>
-            <button type="button" onClick={() => setActiveTab('TECHNICAL')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'TECHNICAL' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Technical Parameters</button>
-            <button type="button" onClick={() => setActiveTab('MAINTENANCE')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'MAINTENANCE' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Maintenance</button>
+            <button type="button" aria-label="Compatibilities" onClick={() => setActiveTab('COMPATIBILITIES')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'COMPATIBILITIES' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Capacități</button>
+            <button type="button" aria-label="Technical Parameters" onClick={() => setActiveTab('TECHNICAL')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'TECHNICAL' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Costuri</button>
+            <button type="button" aria-label="Consumables" onClick={() => setActiveTab('CONSUMABLES')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'CONSUMABLES' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Consumabile</button>
+            <button type="button" aria-label="Maintenance" onClick={() => setActiveTab('MAINTENANCE')} className={`rounded-lg px-3 py-2 text-sm ${activeTab === 'MAINTENANCE' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>Mentenanță</button>
           </div>
 
           {activeTab === 'GENERAL' && (
@@ -514,6 +573,87 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
                     placeholder="ex: necesită calibrare săptămânală, consumabile speciale..."
                   />
                   <FormMessage />
+                </div>
+              )}
+            />
+
+            <FormField
+              name="equipmentTypeCatalogItemId"
+              render={({ field }) => (
+                <div className="space-y-2 rounded-lg border border-gray-200 bg-white p-3">
+                  <FormLabel>Tip în arbore</FormLabel>
+                  <div className="rounded border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800">
+                    {selectedPersistentType ? selectedPersistentType.name : 'Neclasificat'}
+                    <p className="mt-1 text-xs text-gray-500">{selectedPersistentTypePath}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="rounded border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+                    onClick={() => {
+                      setPersistentTypeQuery('');
+                      setShowPersistentTypePicker(true);
+                    }}
+                  >
+                    Asociază / Mută în altă ramură
+                  </button>
+                  <p className="text-xs text-gray-500">Clasificarea persistentă folosește exclusiv noduri active de tip EQUIPMENT_TYPE.</p>
+
+                  {showPersistentTypePicker && (
+                    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+                      <div role="dialog" aria-modal="true" aria-label="Asociere tip în arbore" className="w-full max-w-2xl rounded-xl bg-white p-4 shadow-xl">
+                        <div className="flex items-center justify-between gap-3">
+                          <h4 className="text-base font-semibold text-gray-900">Asociază / Mută în altă ramură</h4>
+                          <button type="button" className="rounded p-1 text-gray-500 hover:bg-gray-100" onClick={() => setShowPersistentTypePicker(false)}>
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                        <p className="mt-1 text-xs text-gray-500">Sunt permise doar noduri active EQUIPMENT_TYPE.</p>
+
+                        <Input
+                          value={persistentTypeQuery}
+                          onChange={(event) => setPersistentTypeQuery(event.target.value)}
+                          placeholder="Caută în arbore..."
+                          className="mt-3"
+                        />
+
+                        <div className="mt-3 max-h-80 overflow-y-auto rounded-lg border border-gray-200">
+                          <button
+                            type="button"
+                            className={`block w-full border-b px-3 py-2 text-left text-sm ${!field.value ? 'bg-blue-50 text-blue-700' : 'hover:bg-gray-50 text-gray-700'}`}
+                            onClick={() => {
+                              field.onChange(null);
+                              setShowPersistentTypePicker(false);
+                            }}
+                          >
+                            Neclasificat
+                          </button>
+
+                          {selectablePersistentTypes.map((item) => {
+                            const path = getCatalogTypePath(item.id);
+                            const selected = field.value === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className={`block w-full border-b px-3 py-2 text-left text-sm ${selected ? 'bg-blue-50 text-blue-700' : 'hover:bg-gray-50 text-gray-700'}`}
+                                onClick={() => {
+                                  field.onChange(item.id);
+                                  setShowPersistentTypePicker(false);
+                                }}
+                              >
+                                <span className="font-medium">{item.name}</span>
+                                <span className="mt-0.5 block text-xs text-gray-500">{path}</span>
+                              </button>
+                            );
+                          })}
+
+                          {selectablePersistentTypes.length === 0 && (
+                            <div className="px-3 py-4 text-sm text-gray-500">Nu există tipuri active care corespund căutării.</div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             />
@@ -780,10 +920,14 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
           )}
 
           {/* Consumabile Utilaj */}
-          <EquipmentConsumables 
-            machineId={machine?.id || null} 
-            initialConsumables={machine?.consumables || []}
-          />
+          {activeTab === 'CONSUMABLES' && (
+            <section className="rounded-2xl border border-gray-200 bg-white p-5">
+              <EquipmentConsumables
+                machineId={machine?.id || null}
+                initialConsumables={machine?.consumables || []}
+              />
+            </section>
+          )}
 
           {pickerRowIndex !== null ? (
             <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50">
@@ -813,7 +957,7 @@ export function MachineForm({ machine, onSubmit, onClose }: MachineFormProps) {
           ) : null}
 
           {/* Acțiuni */}
-          <div className="flex gap-3 pt-4 border-t border-gray-200">
+          <div className="sticky bottom-0 z-10 flex gap-3 border-t border-gray-200 bg-white/95 px-0 py-4 backdrop-blur">
             <Button type="button" variant="ghost" onClick={onClose} className="flex-1">
               Anulează
             </Button>

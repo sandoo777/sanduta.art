@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { validateMachinePayload } from '@/modules/machines/validation';
-import { normalizeMaintenanceType, toDbMaintenanceType } from '@/modules/machines/types';
+import { normalizeEquipmentType, normalizeMaintenanceType } from '@/modules/machines/types';
+import type { EquipmentType, MachineStatus, Prisma } from '@prisma/client';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -11,16 +12,14 @@ function serializeMachine(
   machine: Record<string, unknown>
 ) {
   const n = (v: unknown) => (v != null ? Number(v) : null);
+  const {
+    compatiblePrintMethodIds: _compatiblePrintMethodIds,
+    compatiblePrintMethods: _compatiblePrintMethods,
+    ...machineWithoutPrintMethodCompatibility
+  } = machine;
 
   return {
-    ...machine,
-    maxWidth:            n(machine.maxWidth),
-    maxHeight:           n(machine.maxHeight),
-    purchaseCostMdl:     n(machine.purchaseCostMdl),
-    expectedLifetimePages: n(machine.expectedLifetimePages),
-    electricityCostPerKwh: n(machine.electricityCostPerKwh),
-    maxGramWeight:       n(machine.maxGramWeight),
-    speedPpm:            n(machine.speedPpm),
+    ...machineWithoutPrintMethodCompatibility,
     costPerHour:         n(machine.costPerHour),
     speedM2PerHour:      n(machine.speedM2PerHour),
     inkPerM2:            n(machine.inkPerM2),
@@ -30,18 +29,31 @@ function serializeMachine(
     maintCostPerM2:      n(machine.maintCostPerM2),
     operatorCostPerHour: n(machine.operatorCostPerHour),
     energyConsumptionKw: n(machine.energyConsumptionKw),
+    printMarginsMm:      n(machine.printMarginsMm),
+    purchaseCostMdl:     n(machine.purchaseCostMdl),
+    expectedLifetimePages: machine.expectedLifetimePages != null ? Number(machine.expectedLifetimePages) : null,
+    electricityCostPerKwh: n(machine.electricityCostPerKwh),
     costClickColor:      n(machine.costClickColor),
     costClickBW:         n(machine.costClickBW),
     servicePerClick:     n(machine.servicePerClick),
   };
 }
 
-async function loadMaterials(ids?: string[] | null) {
+async function loadMaterials(ids: string[] | null | undefined) {
   const safeIds = Array.isArray(ids) ? ids : [];
   if (safeIds.length === 0) return [];
   return prisma.material.findMany({
     where: { id: { in: safeIds } },
     select: { id: true, name: true, unit: true },
+  });
+}
+
+async function loadPrintMethods(ids: string[] | null | undefined) {
+  const safeIds = Array.isArray(ids) ? ids : [];
+  if (safeIds.length === 0) return [];
+  return prisma.printMethod.findMany({
+    where: { id: { in: safeIds } },
+    select: { id: true, name: true, type: true },
   });
 }
 
@@ -58,7 +70,7 @@ async function validatePrintMethodIds(ids: string[]): Promise<string | null> {
   if (ids.length === 0) return null;
   const found = await prisma.printMethod.count({ where: { id: { in: ids } } });
   if (found !== ids.length) {
-    return 'Una sau mai multe metode de tipărire selectate nu există';
+    return 'Unul sau mai multe metode de print selectate nu există';
   }
   return null;
 }
@@ -93,7 +105,8 @@ export async function GET(
       orderBy: { date: 'desc' },
     });
 
-    const materials = await loadMaterials(machine.compatibleMaterialIds ?? []);
+    const materials = await loadMaterials(machine.compatibleMaterialIds);
+    const printMethods = await loadPrintMethods(machine.compatiblePrintMethodIds);
     return NextResponse.json({
       ...serializeMachine({
         ...machine,
@@ -101,11 +114,11 @@ export async function GET(
       } as unknown as Record<string, unknown>),
       maintenanceHistory: maintenanceHistory.map((record) => ({
         ...record,
-        type: normalizeMaintenanceType(record.type as string),
         cost: record.cost != null ? Number(record.cost) : null,
         date: record.date ? new Date(record.date).toISOString() : null,
       })),
       compatibleMaterials: materials,
+      compatiblePrintMethods: printMethods,
     });
   } catch (error) {
     console.error('Error fetching machine:', error);
@@ -145,9 +158,9 @@ export async function PATCH(
     }
 
     if (Array.isArray(body.compatiblePrintMethodIds)) {
-      const printMethodError = await validatePrintMethodIds(body.compatiblePrintMethodIds as string[]);
-      if (printMethodError) {
-        return NextResponse.json({ error: printMethodError }, { status: 422 });
+      const printError = await validatePrintMethodIds(body.compatiblePrintMethodIds as string[]);
+      if (printError) {
+        return NextResponse.json({ error: printError }, { status: 422 });
       }
     }
 
@@ -156,24 +169,40 @@ export async function PATCH(
     const rawMaintenanceHistory = Array.isArray(body.maintenanceHistory) ? body.maintenanceHistory as Record<string, unknown>[] : [];
 
     // Scalar fields – only set if key present in body
-    const scalarFields = ['name', 'type', 'equipmentType', 'status', 'speed', 'maxFormat', 'description', 'notes'] as const;
+    const scalarFields = ['name', 'type', 'equipmentType', 'productionMode', 'status', 'speed', 'maxFormat', 'description', 'notes'] as const;
     for (const f of scalarFields) {
-      if (f in body) updateData[f] = body[f] ?? null;
+      if (f in body) {
+        if (f === 'equipmentType') {
+          updateData[f] = normalizeEquipmentType(String(body[f])) as EquipmentType;
+        } else if (f === 'status') {
+          updateData[f] = (body[f] === 'AVAILABLE' || body[f] === 'BUSY' || body[f] === 'MAINTENANCE')
+            ? body[f] as MachineStatus
+            : 'AVAILABLE';
+        } else {
+          updateData[f] = body[f] ?? null;
+        }
+      }
     }
 
     // Boolean
     if ('active' in body) updateData.active = Boolean(body.active);
 
+    if ('equipmentTypeCatalogItemId' in body) {
+      const rawCatalogItemId = body.equipmentTypeCatalogItemId;
+      updateData.equipmentTypeCatalogItemId = typeof rawCatalogItemId === 'string' && rawCatalogItemId.trim().length > 0
+        ? rawCatalogItemId
+        : null;
+    }
+
     // Integer fields
     if ('maxWidth'      in body) updateData.maxWidth      = body.maxWidth      != null ? Math.round(n(body.maxWidth)!)      : null;
     if ('maxHeight'     in body) updateData.maxHeight     = body.maxHeight     != null ? Math.round(n(body.maxHeight)!)     : null;
     if ('maxGramWeight' in body) updateData.maxGramWeight = body.maxGramWeight != null ? Math.round(n(body.maxGramWeight)!) : null;
-    if ('expectedLifetimePages' in body) updateData.expectedLifetimePages = body.expectedLifetimePages != null ? Math.round(n(body.expectedLifetimePages)!) : null;
     if ('speedPpm'      in body) updateData.speedPpm      = body.speedPpm      != null ? Math.round(n(body.speedPpm)!)      : null;
 
     // Decimal fields
     const decimalFields = [
-      'costPerHour', 'operatorCostPerHour', 'energyConsumptionKw', 'purchaseCostMdl', 'electricityCostPerKwh',
+      'costPerHour', 'operatorCostPerHour', 'energyConsumptionKw',
       'speedM2PerHour', 'inkPerM2', 'materialPerM2', 'headAmortPerM2',
       'printerAmortPerM2', 'maintCostPerM2',
       'costClickColor', 'costClickBW', 'servicePerClick',
@@ -185,32 +214,56 @@ export async function PATCH(
     // Array fields
     if ('compatibleMaterialIds'    in body) updateData.compatibleMaterialIds    = Array.isArray(body.compatibleMaterialIds)    ? body.compatibleMaterialIds    : [];
     if ('compatiblePrintMethodIds' in body) updateData.compatiblePrintMethodIds = Array.isArray(body.compatiblePrintMethodIds) ? body.compatiblePrintMethodIds : [];
-    if ('speedProfiles' in body) updateData.speedProfiles = Array.isArray(body.speedProfiles) ? body.speedProfiles : null;
-    if ('maintenanceComponents' in body) updateData.maintenanceComponents = Array.isArray(body.maintenanceComponents) ? body.maintenanceComponents : null;
-    if ('tonerConsumables' in body) updateData.tonerConsumables = Array.isArray(body.tonerConsumables) ? body.tonerConsumables : null;
+
+    if ('printMarginsMm' in body && body.printMarginsMm != null) updateData.printMarginsMm = n(body.printMarginsMm);
+    if ('purchaseCostMdl' in body && body.purchaseCostMdl != null) updateData.purchaseCostMdl = n(body.purchaseCostMdl);
+    if ('expectedLifetimePages' in body && body.expectedLifetimePages != null) updateData.expectedLifetimePages = Math.round(n(body.expectedLifetimePages)!);
+    if ('electricityCostPerKwh' in body && body.electricityCostPerKwh != null) updateData.electricityCostPerKwh = n(body.electricityCostPerKwh);
+
+    if (Array.isArray(body.speedProfiles)) updateData.speedProfiles = body.speedProfiles as unknown as Prisma.JsonArray;
+    if (Array.isArray(body.maintenanceComponents)) updateData.maintenanceComponents = body.maintenanceComponents as unknown as Prisma.JsonArray;
+    if (Array.isArray(body.tonerConsumables)) updateData.tonerConsumables = body.tonerConsumables as unknown as Prisma.JsonArray;
 
     if (rawMaintenanceHistory.length > 0) {
       const latestDate = new Date(Math.max(...rawMaintenanceHistory.map((record) => new Date(String(record.date ?? 0)).getTime()))).toISOString();
       updateData.lastMaintenance = new Date(latestDate);
       updateData.maintenanceHistory = {
-        upsert: rawMaintenanceHistory.map((record) => {
-          const recordId = typeof record.id === 'string' && record.id.trim() ? record.id : crypto.randomUUID();
-          const payload = {
+        upsert: rawMaintenanceHistory.map((record) => ({
+          where: { id: String(record.id ?? '') },
+          update: {
             date: new Date(String(record.date)),
-            type: toDbMaintenanceType(String(record.type ?? 'Preventive')) as any,
+            type: normalizeMaintenanceType(String(record.type ?? 'Preventive')) as 'PREVENTIVE' | 'CORRECTIVE' | 'CALIBRATION' | 'REPAIR' | 'PART_REPLACEMENT' | 'INSPECTION',
             description: String(record.description ?? 'Maintenance record'),
             cost: record.cost != null ? Number(record.cost) : null,
             technician: record.technician ? String(record.technician) : null,
             notes: record.notes ? String(record.notes) : null,
-          };
-
-          return {
-            where: { id: recordId },
-            update: payload,
-            create: { id: recordId, ...payload },
-          };
-        }),
+          },
+          create: {
+            id: String(record.id ?? undefined),
+            date: new Date(String(record.date)),
+            type: normalizeMaintenanceType(String(record.type ?? 'Preventive')) as 'PREVENTIVE' | 'CORRECTIVE' | 'CALIBRATION' | 'REPAIR' | 'PART_REPLACEMENT' | 'INSPECTION',
+            description: String(record.description ?? 'Maintenance record'),
+            cost: record.cost != null ? Number(record.cost) : null,
+            technician: record.technician ? String(record.technician) : null,
+            notes: record.notes ? String(record.notes) : null,
+          },
+        })),
       };
+    }
+
+    // Normalize enum values
+    if (body.equipmentType !== undefined) {
+      updateData.equipmentType = normalizeEquipmentType(String(body.equipmentType));
+    }
+    if (body.status !== undefined) {
+      updateData.status = body.status as MachineStatus;
+    }
+
+    if ('equipmentTypeCatalogItemId' in body) {
+      updateData.equipmentTypeCatalogItemId =
+        typeof body.equipmentTypeCatalogItemId === 'string' && body.equipmentTypeCatalogItemId.trim()
+          ? body.equipmentTypeCatalogItemId
+          : null;
     }
 
     const machine = await prisma.machine.update({
@@ -223,7 +276,8 @@ export async function PATCH(
       orderBy: { date: 'desc' },
     });
 
-    const materials = await loadMaterials(machine.compatibleMaterialIds ?? []);
+    const materials = await loadMaterials(machine.compatibleMaterialIds);
+    const printMethods = await loadPrintMethods(machine.compatiblePrintMethodIds);
     return NextResponse.json({
       ...serializeMachine({
         ...machine,
@@ -231,18 +285,15 @@ export async function PATCH(
       } as unknown as Record<string, unknown>),
       maintenanceHistory: maintenanceHistory.map((record) => ({
         ...record,
-        type: normalizeMaintenanceType(record.type as string),
         cost: record.cost != null ? Number(record.cost) : null,
         date: record.date ? new Date(record.date).toISOString() : null,
       })),
       compatibleMaterials: materials,
+      compatiblePrintMethods: printMethods,
     });
   } catch (error) {
     console.error('Error updating machine:', error);
-    const message = error instanceof Error && error.message
-      ? error.message
-      : 'Failed to update machine';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to update machine' }, { status: 500 });
   }
 }
 

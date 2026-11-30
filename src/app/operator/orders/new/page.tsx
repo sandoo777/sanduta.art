@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 
 type ChannelValue = 'WALK_IN' | 'PHONE' | 'EMAIL';
@@ -48,6 +49,14 @@ function generateLineId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function generateIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `offline-order-${crypto.randomUUID()}`;
+  }
+
+  return `offline-order-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function OperatorOfflineOrderPage() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [channel, setChannel] = useState<ChannelValue>('WALK_IN');
@@ -72,6 +81,8 @@ export default function OperatorOfflineOrderPage() {
   const [dueDate, setDueDate] = useState('');
   const [productionNotes, setProductionNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState<string | null>(null);
+  const [isTimeoutError, setIsTimeoutError] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [success, setSuccess] = useState<{ orderId: string; orderNumber: string } | null>(null);
 
@@ -83,6 +94,11 @@ export default function OperatorOfflineOrderPage() {
     if (step === 2) return 'Pas 2: Produse si pret';
     return 'Pas 3: Confirmare';
   }, [step]);
+
+  function invalidateSubmitKey() {
+    setSubmitIdempotencyKey(null);
+    setIsTimeoutError(false);
+  }
 
   async function searchCustomers() {
     setCustomerError('');
@@ -118,6 +134,7 @@ export default function OperatorOfflineOrderPage() {
 
       setSelectedCustomer(data.customer);
       setCustomers((prev) => [data.customer, ...prev.filter((c) => c.id !== data.customer.id)]);
+      invalidateSubmitKey();
       setQuickCustomerName('');
       setQuickCustomerEmail('');
       setQuickCustomerPhone('');
@@ -156,16 +173,19 @@ export default function OperatorOfflineOrderPage() {
         notes: '',
       },
     ]);
+    invalidateSubmitKey();
     setQuote(null);
   }
 
   function updateLine(id: string, patch: Partial<OrderLine>) {
     setLineItems((prev) => prev.map((line) => (line.id === id ? { ...line, ...patch } : line)));
+    invalidateSubmitKey();
     setQuote(null);
   }
 
   function removeLine(id: string) {
     setLineItems((prev) => prev.filter((line) => line.id !== id));
+    invalidateSubmitKey();
     setQuote(null);
   }
 
@@ -207,11 +227,24 @@ export default function OperatorOfflineOrderPage() {
     }
 
     setIsSubmitting(true);
+    setIsTimeoutError(false);
     setSubmitError('');
+    const idempotencyKey = submitIdempotencyKey || generateIdempotencyKey();
+    if (!submitIdempotencyKey) {
+      setSubmitIdempotencyKey(idempotencyKey);
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+
     try {
       const response = await fetch('/api/operator/orders/quick-create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
         body: JSON.stringify({
           customerId: selectedCustomer.id,
           channel,
@@ -230,15 +263,38 @@ export default function OperatorOfflineOrderPage() {
 
       const data = await response.json();
       if (!response.ok) {
+        if (response.status === 409 && data?.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
+          throw new Error('Cheia de retry este legata de date mai vechi. Modifica datele sau reincearca salvarea.');
+        }
+
+        if (response.status === 403 && data?.code === 'IDEMPOTENCY_KEY_FORBIDDEN') {
+          throw new Error('Cheia de retry este asociata altei sesiuni. Reincarca pagina si trimite din nou comanda.');
+        }
+
         throw new Error(data.error || 'Nu am putut salva comanda');
       }
 
       setSuccess({ orderId: data.orderId, orderNumber: data.orderNumber });
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'Eroare la salvare comanda');
+      if (error instanceof Error && error.name === 'AbortError') {
+        setIsTimeoutError(true);
+        setSubmitError('Cererea a depasit timpul limita. Datele au fost pastrate. Apasa din nou pentru retry sigur.');
+      } else {
+        setSubmitError(error instanceof Error ? error.message : 'Eroare la salvare comanda');
+      }
     } finally {
+      clearTimeout(timeout);
       setIsSubmitting(false);
     }
+  }
+
+  function onRetrySubmit() {
+    submitOrder();
+  }
+
+  function clearSubmitError() {
+    setSubmitError('');
+    setIsTimeoutError(false);
   }
 
   return (
@@ -249,10 +305,18 @@ export default function OperatorOfflineOrderPage() {
       </div>
 
       {success ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-4">
+        <div className="rounded-lg border border-green-200 bg-green-50 p-4 space-y-2">
           <p className="font-semibold text-green-900">Comanda a fost salvata.</p>
           <p className="text-green-800">Numar comanda: {success.orderNumber}</p>
           <p className="text-green-700 text-sm">ID comanda: {success.orderId}</p>
+          <div className="flex flex-wrap gap-3 text-sm">
+            <Link href="/operator" className="text-green-900 underline">
+              Inapoi in Dashboard Operator
+            </Link>
+            <a href={`/admin/orders/${success.orderId}`} className="text-green-900 underline">
+              Deschide detalii comanda (daca ai acces)
+            </a>
+          </div>
         </div>
       ) : null}
 
@@ -262,7 +326,10 @@ export default function OperatorOfflineOrderPage() {
             <label className="block text-sm font-medium text-gray-700">Canal comanda</label>
             <select
               value={channel}
-              onChange={(e) => setChannel(e.target.value as ChannelValue)}
+              onChange={(e) => {
+                invalidateSubmitKey();
+                setChannel(e.target.value as ChannelValue);
+              }}
               className="w-full rounded-md border border-gray-300 px-3 py-2"
             >
               <option value="WALK_IN">Walk-in</option>
@@ -286,7 +353,10 @@ export default function OperatorOfflineOrderPage() {
               {customers.map((customer) => (
                 <button
                   key={customer.id}
-                  onClick={() => setSelectedCustomer(customer)}
+                  onClick={() => {
+                    invalidateSubmitKey();
+                    setSelectedCustomer(customer);
+                  }}
                   className={`block w-full border-b border-gray-100 px-3 py-2 text-left hover:bg-gray-50 ${selectedCustomer?.id === customer.id ? 'bg-blue-50' : ''}`}
                 >
                   <p className="font-medium">{customer.name}</p>
@@ -459,12 +529,18 @@ export default function OperatorOfflineOrderPage() {
             <input
               type="date"
               value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
+              onChange={(e) => {
+                invalidateSubmitKey();
+                setDueDate(e.target.value);
+              }}
               className="rounded-md border border-gray-300 px-3 py-2"
             />
             <input
               value={productionNotes}
-              onChange={(e) => setProductionNotes(e.target.value)}
+              onChange={(e) => {
+                invalidateSubmitKey();
+                setProductionNotes(e.target.value);
+              }}
               placeholder="Observatii productie"
               className="rounded-md border border-gray-300 px-3 py-2"
             />
@@ -478,9 +554,31 @@ export default function OperatorOfflineOrderPage() {
             {isSubmitting ? 'Se salveaza...' : 'Salveaza comanda offline'}
           </button>
 
-          {submitError ? <p className="text-sm text-red-600">{submitError}</p> : null}
+          {submitError ? (
+            <div className="space-y-2">
+              <p className="text-sm text-red-600">{submitError}</p>
+              <div className="flex flex-wrap gap-3">
+                {isTimeoutError ? (
+                  <button
+                    onClick={onRetrySubmit}
+                    className="rounded-md border border-gray-400 px-3 py-1 text-sm text-gray-900"
+                    disabled={isSubmitting}
+                  >
+                    Reincearca salvarea
+                  </button>
+                ) : null}
+                <button
+                  onClick={clearSubmitError}
+                  className="rounded-md border border-gray-200 px-3 py-1 text-sm text-gray-700"
+                  disabled={isSubmitting}
+                >
+                  Inchide mesajul
+                </button>
+              </div>
+            </div>
+          ) : null}
           <p className="text-xs text-gray-500">
-            Protectie UI anti dublu-click: butonul este dezactivat in timpul salvarii. Idempotency durabil la nivel server nu este inca implementat.
+            Protectie UI anti dublu-click: butonul este dezactivat in timpul salvarii, iar retry-ul reutilizeaza cheia de idempotency pe server.
           </p>
         </section>
       )}

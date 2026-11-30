@@ -1,4 +1,4 @@
-const express = require('express');
+import express from 'express';
 
 const router = express.Router();
 
@@ -19,4 +19,4 @@ router.post('/api/admin/products', (req, res) => {
   return res.status(201).json(created);
 });
 
-module.exports = router;
+export default router;

@@ -1,7 +1,7 @@
 // Catalog Service - Public Product Catalog Logic
 
 import { prisma } from '@/lib/prisma';
-import { CatalogQueryParams, CatalogResponse, CategoryWithProducts } from '../types';
+import { CatalogQueryParams, CatalogResponse, CategoryWithProducts, CatalogProduct } from '../types';
 import { Prisma } from '@prisma/client';
 
 export class CatalogService {
@@ -24,7 +24,7 @@ export class CatalogService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.ProductWhereInput = {
-      isActive: true, // Only active products in catalog
+      active: true, // Only active products in catalog
     };
 
     if (search) {
@@ -76,7 +76,7 @@ export class CatalogService {
         orderBy,
         skip,
         take: limit,
-      }),
+      }) as Promise<CatalogProduct[]>,
       prisma.product.count({ where }),
     ]);
 
@@ -93,14 +93,14 @@ export class CatalogService {
    * Obține categorii pentru meniu
    */
   async getCategories(): Promise<CategoryWithProducts[]> {
-    return prisma.category.findMany({
+    const categories = await prisma.category.findMany({
       where: {
-        isActive: true,
+        active: true,
       },
       include: {
         children: {
           where: {
-            isActive: true,
+            active: true,
           },
           select: {
             id: true,
@@ -116,6 +116,8 @@ export class CatalogService {
       },
       orderBy: [{ order: 'asc' }, { name: 'asc' }],
     });
+
+    return categories as CategoryWithProducts[];
   }
 
   /**
@@ -127,13 +129,13 @@ export class CatalogService {
       include: {
         products: {
           where: {
-            isActive: true,
+            active: true,
           },
           take: 50,
         },
         children: {
           where: {
-            isActive: true,
+            active: true,
           },
         },
         _count: {

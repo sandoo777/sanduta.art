@@ -38,7 +38,7 @@ export async function logAuditAction(entry: AuditLogEntry): Promise<void> {
         ...entry,
       });
     }
-  } catch (_error) {
+  } catch (error) {
     console.error('[AUDIT ERROR]', error);
     // Nu throw error pentru a nu întrerupe flow-ul principal
   }
@@ -164,7 +164,7 @@ export function withAuditLog(
       }
 
       return response;
-    } catch (_error) {
+    } catch (error) {
       // Log failed attempt
       await logAuditAction({
         userId: user.id,

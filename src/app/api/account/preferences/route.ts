@@ -36,7 +36,7 @@ export async function GET() {
 }
 
 // PATCH /api/account/preferences - Actualizează preferințele
-export async function PATCH(_req: Request) {
+export async function PATCH(req: Request) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {

@@ -53,6 +53,7 @@ export interface BackupMetadata {
   checksum: string;
   createdAt: Date;
   completedAt?: Date;
+  tags?: string[];
   error?: string;
 }
 
@@ -90,6 +91,10 @@ const BACKUP_CONFIG = {
  * Backup Engine Class
  */
 export class BackupEngine {
+  static getBasePath(): string {
+    return BACKUP_CONFIG.basePath;
+  }
+
   /**
    * Create a full backup (DB + Files + Config)
    */
@@ -136,7 +141,7 @@ export class BackupEngine {
       });
 
       return metadata;
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Full backup failed', { error, backupId });
       throw error;
     }
@@ -180,7 +185,7 @@ export class BackupEngine {
       });
 
       return { size: stats.size, path: encryptedFile };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Database backup failed', { error });
       throw error;
     }
@@ -229,7 +234,7 @@ export class BackupEngine {
       logger.info('BackupEngine', 'Files backup completed', { size: stats.size });
 
       return { size: stats.size, path: encryptedArchive };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Files backup failed', { error });
       throw error;
     }
@@ -314,7 +319,7 @@ export class BackupEngine {
       logger.info('BackupEngine', 'Config backup completed', { size: stats.size });
 
       return { size: stats.size, path: encryptedFile };
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Config backup failed', { error });
       throw error;
     }
@@ -460,7 +465,7 @@ export class BackupEngine {
       return backups.sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Failed to list backups', { error });
       return [];
     }
@@ -507,7 +512,7 @@ export class BackupEngine {
       }
 
       logger.info('BackupEngine', 'Backup cleanup completed');
-    } catch (_error) {
+    } catch (error) {
       logger.error('BackupEngine', 'Backup cleanup failed', { error });
     }
   }

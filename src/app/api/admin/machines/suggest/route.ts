@@ -37,7 +37,7 @@ export interface CompatibleMachine {
   costClickBW: number | null;
 }
 
-export async function getCompatibleEquipment({
+async function getCompatibleEquipment({
   printMethodId,
   materialId,
   excludeStatuses = ['BUSY', 'MAINTENANCE'],

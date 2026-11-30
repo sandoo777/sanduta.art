@@ -2,8 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { createErrorResponse, logApiError, logger } from '@/lib/logger';
-import { applyPoStatusTransition } from '@/modules/purchasing/reorder';
+import { applyPoStatusTransition, type PurchaseOrderStatus } from '@/modules/purchasing/reorder';
 import { sendPurchaseOrderEmail } from '@/lib/email';
+
+const PURCHASE_ORDER_STATUSES: readonly PurchaseOrderStatus[] = [
+  'DRAFT',
+  'PENDING_APPROVAL',
+  'SENT',
+  'RECEIVED',
+  'CANCELLED',
+];
+
+function toPurchaseOrderStatus(value: string): PurchaseOrderStatus | null {
+  return PURCHASE_ORDER_STATUSES.includes(value as PurchaseOrderStatus)
+    ? (value as PurchaseOrderStatus)
+    : null;
+}
 
 export async function POST(
   _request: NextRequest,
@@ -67,9 +81,13 @@ export async function POST(
         html: `<pre>${JSON.stringify(payload, null, 2)}</pre>`,
         text: JSON.stringify(payload, null, 2),
       });
+      const emailErrorMessage =
+        emailResult.error && typeof emailResult.error === 'object' && 'message' in emailResult.error
+          ? String((emailResult.error as { message?: unknown }).message ?? 'Email failed')
+          : 'Email failed';
       sendResult = {
         success: emailResult.success,
-        message: emailResult.success ? 'Email delivered' : emailResult.error?.message ?? 'Email failed',
+        message: emailResult.success ? 'Email delivered' : emailErrorMessage,
       };
     } else if (preferredChannel === 'phone' && supplierPhones.length > 0) {
       sendResult = {
@@ -84,13 +102,16 @@ export async function POST(
     }
 
     const nextAttempts = po.attempts + 1;
+    const currentStatus = toPurchaseOrderStatus(po.status);
     const updated = await prisma.purchaseOrder.update({
       where: { id },
       data: {
         attempts: nextAttempts,
         lastResponse: sendResult.message,
         lastSentAt: sendResult.success ? new Date() : undefined,
-        status: sendResult.success ? applyPoStatusTransition(po.status as any, 'send') : po.status,
+        status: sendResult.success && currentStatus
+          ? applyPoStatusTransition(currentStatus, 'send')
+          : po.status,
       },
     });
 

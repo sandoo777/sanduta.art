@@ -367,7 +367,7 @@ class MetricsCollector {
             }],
           }),
         });
-      } catch (_error) {
+      } catch (error) {
         console.error('Failed to send metric to Datadog:', error);
       }
     }
@@ -382,7 +382,7 @@ class MetricsCollector {
           },
           body: JSON.stringify(metric),
         });
-      } catch (_error) {
+      } catch (error) {
         console.error('Failed to send metric to custom endpoint:', error);
       }
     }
@@ -428,7 +428,7 @@ export function useClientMetrics() {
           timestamp: new Date().toISOString(),
         }),
       });
-    } catch (_error) {
+    } catch (error) {
       console.error('Failed to send metric:', error);
     }
   };

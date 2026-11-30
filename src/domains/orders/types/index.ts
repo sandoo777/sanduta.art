@@ -16,7 +16,8 @@ export interface OrderWithRelations extends Order {
     name: string | null;
     email: string | null;
     phone: string | null;
-  };
+  } | null;
+  orderItems?: OrderItemWithProduct[];
   items?: OrderItemWithProduct[];
   timeline?: OrderTimeline[];
   payment?: {
@@ -36,7 +37,7 @@ export interface OrderItemWithProduct extends OrderItem {
     id: string;
     name: string;
     sku?: string | null;
-    price: string;
+    price: string | Prisma.Decimal;
   };
 }
 
@@ -45,9 +46,12 @@ export interface OrderItemWithProduct extends OrderItem {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export interface CreateOrderDTO {
-  customerId: string;
-  source: 'ONLINE' | 'OFFLINE';
-  channel: 'WEB' | 'PHONE' | 'WALK_IN' | 'EMAIL';
+  customerId?: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  source?: 'ONLINE' | 'OFFLINE';
+  channel?: 'WEB' | 'PHONE' | 'WALK_IN' | 'EMAIL';
   items: CreateOrderItemDTO[];
   dueDate?: Date | string;
   notes?: string;
@@ -55,10 +59,10 @@ export interface CreateOrderDTO {
 
 export interface CreateOrderItemDTO {
   productId: string;
-  variantId?: string;
+  variantId?: string | null;
   quantity: number;
-  customDescription?: string;
-  price?: string;
+  customDescription?: string | null;
+  price?: string | number;
 }
 
 export interface UpdateOrderDTO {

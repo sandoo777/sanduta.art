@@ -67,13 +67,11 @@ export function ProductCard({
     }
 
     addItem({
-      id: `product-${id}`,
-      productId: id,
+      productId: String(id),
       productSlug: slug,
       name,
       previewUrl: imageUrl,
       fileUrl: '',
-      projectId: undefined,
       finalFileUrl: '',
       specifications: {
         dimensions: { width: 30, height: 40 },
@@ -92,7 +90,6 @@ export function ProductCard({
         subtotal: safeBasePrice,
       },
       totalPrice: finalPrice,
-      addedAt: new Date().toISOString(),
     });
     router.push('/cart');
   };

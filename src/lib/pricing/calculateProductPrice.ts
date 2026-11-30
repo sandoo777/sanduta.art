@@ -124,7 +124,7 @@ function evaluateFormula(
     const fn = new Function(`return (${sanitized});`);
     const value = fn();
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-  } catch (_error) {
+  } catch (error) {
     console.warn('Failed to evaluate pricing formula', error);
     return undefined;
   }

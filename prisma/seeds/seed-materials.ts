@@ -1,4 +1,4 @@
-import { MaterialUnit, PrismaClient } from '@prisma/client';
+import { MaterialConsumptionType, MaterialUnit, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import 'dotenv/config';
@@ -86,38 +86,25 @@ const MATERIALS: SeedMaterialInput[] = [
 ];
 
 function resolvePricing(unit: MaterialUnit, price: number | null) {
-  if (price == null) {
-    return {
-      pricePerSqm: null,
-      pricePerMeter: null,
-      pricePerUnit: null,
-      costPerUnit: 0,
-    };
-  }
+  const normalizedPrice = price ?? 0;
 
   if (unit === 'm2') {
     return {
-      pricePerSqm: price,
-      pricePerMeter: null,
-      pricePerUnit: null,
-      costPerUnit: price,
+      purchasePrice: normalizedPrice,
+      salePrice: normalizedPrice,
     };
   }
 
   if (unit === 'meter') {
     return {
-      pricePerSqm: null,
-      pricePerMeter: price,
-      pricePerUnit: null,
-      costPerUnit: price,
+      purchasePrice: normalizedPrice,
+      salePrice: normalizedPrice,
     };
   }
 
   return {
-    pricePerSqm: null,
-    pricePerMeter: null,
-    pricePerUnit: price,
-    costPerUnit: price,
+    purchasePrice: normalizedPrice,
+    salePrice: normalizedPrice,
   };
 }
 
@@ -160,12 +147,14 @@ async function main() {
       }
 
       const pricing = resolvePricing(material.unit, material.price);
-      const consumptionType = material.unit === 'm2' ? 'AREA_BASED' : 'DIRECT';
+      const consumptionType = (material.unit === 'm2'
+        ? MaterialConsumptionType.AREA_BASED
+        : MaterialConsumptionType.DIRECT) as MaterialConsumptionType;
 
       const payload = {
         name: material.name,
-        categoryId,
-        unit: material.unit,
+        category: { connect: { id: categoryId } },
+        unit: material.unit as MaterialUnit,
         active: true,
         consumptionType,
         stock: 0,
@@ -174,11 +163,12 @@ async function main() {
         ...pricing,
       };
 
-      await prisma.material.upsert({
-        where: { name: material.name },
-        update: payload,
-        create: payload,
-      });
+      const existing = await prisma.material.findFirst({ where: { name: material.name } });
+      if (existing) {
+        await prisma.material.update({ where: { id: existing.id }, data: payload });
+      } else {
+        await prisma.material.create({ data: payload });
+      }
     }
 
     const duplicates = await prisma.material.groupBy({

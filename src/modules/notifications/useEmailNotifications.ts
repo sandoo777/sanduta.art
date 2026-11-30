@@ -67,7 +67,7 @@ export async function renderNotificationTemplate(
       htmlBody: renderTemplate(template.emailBodyHtml || '', data),
       textBody: renderTemplate(template.emailBodyText || '', data),
     };
-  } catch (_error) {
+  } catch (error) {
     console.error('Failed to render template:', error);
     return null;
   }

@@ -175,10 +175,10 @@ test.describe('Customer Journey - Complete Flow', () => {
       await expect(page).toHaveURL(editorRoutePattern);
       await expect(page.locator('body')).toBeVisible();
 
-      const openEditorSelector = '[data-testid="open-editor"], button:has-text("Editor"), button:has-text("Deschide editor"), a[href*="/editor"], button:has-text("Open editor")';
-      if (await page.locator(openEditorSelector).count() > 0) {
-        await page.waitForSelector(openEditorSelector, { timeout: 10000 });
-        await page.locator(openEditorSelector).first().click();
+      const resolvedEditorSelector = `${editorOpenSelector}, a[href*="/editor"]`;
+      if (await page.locator(resolvedEditorSelector).count() > 0) {
+        await page.waitForSelector(resolvedEditorSelector, { timeout: 10000 });
+        await page.locator(resolvedEditorSelector).first().click();
       } else {
         console.warn('Open editor selector not found; skipping editor interactions in this environment.');
       }
@@ -186,9 +186,9 @@ test.describe('Customer Journey - Complete Flow', () => {
 
     // 2. Adaugă text
     await test.step('Adăugare text', async () => {
-      const addTextLocator = page.getByRole('button', { name: /Adaug(ă|a)\s*text|Add text|Adaug(ă|a).*text/i });
+      const addTextLocator = page.locator(addTextSelector).first();
       if (await addTextLocator.count() > 0) {
-        await addTextLocator.first().click();
+        await addTextLocator.click();
       } else {
         console.warn('Add text button not found in editor; skipping text insertion.');
       }

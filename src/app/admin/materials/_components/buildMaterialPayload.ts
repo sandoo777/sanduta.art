@@ -19,7 +19,6 @@ export function buildMaterialPriceBreaksPayload(values: MaterialFormData): Mater
   return (values.priceBreaks ?? [])
     .map((row) => {
       const qtyMin = toFiniteNumber(row.qtyMin);
-      // Empty qtyMax means the tier is open-ended (unlimited, e.g. "5000+").
       const qtyMax = toFiniteNumber(row.qtyMax);
       const discount = toFiniteNumber(row.discount);
       const effectiveDiscount = discount ?? 0;
@@ -29,14 +28,15 @@ export function buildMaterialPriceBreaksPayload(values: MaterialFormData): Mater
 
       return {
         qtyMin: qtyMin ?? Number.NaN,
-        qtyMax,
-        price: computedPrice,
+        qtyMax: qtyMax ?? Number.NaN,
+        price: computedPrice ?? 0,
         discount,
       };
     })
     .filter((row) => Number.isFinite(row.qtyMin)
+      && Number.isFinite(row.qtyMax)
       && Number.isFinite(row.price)
       && row.qtyMin >= 0
-      && (row.qtyMax === null || row.qtyMax >= row.qtyMin)
-      && (row.price ?? 0) >= 0);
+      && row.qtyMax >= row.qtyMin
+      && row.price >= 0);
 }

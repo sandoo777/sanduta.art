@@ -1,8 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from "react";
-
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSecurity, UserSession } from '@/modules/account/useSecurity';
 import { formatDistanceToNow } from 'date-fns';
 import { ro } from 'date-fns/locale';
@@ -39,7 +37,8 @@ export default function ActiveSessions() {
       const result = await revokeSession(sessionId);
       setMessage({ type: 'success', text: result.message });
     } catch (error: unknown) {
-      setMessage({ type: 'error', text: error.message });
+      const message = error instanceof Error ? error.message : 'A apărut o eroare necunoscută';
+      setMessage({ type: 'error', text: message });
     }
   };
 
@@ -55,7 +54,8 @@ export default function ActiveSessions() {
       // Reload after short delay
       setTimeout(() => window.location.reload(), 2000);
     } catch (error: unknown) {
-      setMessage({ type: 'error', text: error.message });
+      const message = error instanceof Error ? error.message : 'A apărut o eroare necunoscută';
+      setMessage({ type: 'error', text: message });
     }
   };
 

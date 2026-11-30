@@ -44,7 +44,7 @@ export default function OperatorsPanel() {
         const data = await response.json();
         setOperators(data);
       }
-    } catch (_error) {
+    } catch (error) {
       console.error('Failed to fetch operators:', error);
     } finally {
       setLoading(false);

@@ -197,7 +197,7 @@ async function main() {
         data: machine,
       });
       console.log(`✅ Created: ${machine.name} (${machine.type})`);
-    } catch (_error) {
+    } catch (error) {
       console.error(`❌ Error creating ${machine.name}:`, error);
     }
   }

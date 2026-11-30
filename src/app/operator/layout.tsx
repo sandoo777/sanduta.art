@@ -9,7 +9,7 @@ interface OperatorLayoutProps {
   children: ReactNode;
 }
 
-export function OperatorLayout({ children }: OperatorLayoutProps) {
+function OperatorLayout({ children }: OperatorLayoutProps) {
   const { data: session, status } = useSession();
 
   // Show loading state

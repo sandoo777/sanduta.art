@@ -26,14 +26,11 @@ export type { TableProps, Column, SortState, SortDirection } from './Table.types
 export { Pagination } from './Pagination';
 
 // Form Components
-// ВАЖНО: Form, FormField, FormLabel, FormMessage используют react-hook-form
-// и должны импортироваться НАПРЯМУЮ из своих файлов, НЕ через barrel file
-// ❌ import { Form } from '@/components/ui'
-// ✅ import { Form } from '@/components/ui/Form'
-// export { Form, useFormContext, useWatch } from './Form';
-// export { FormField } from './FormField';
-// export { FormLabel } from './FormLabel';
-// export { FormMessage } from './FormMessage';
+export { Form, useFormContext, useWatch } from './Form';
+export type { FormProps } from './Form';
+export { FormField } from './FormField';
+export { FormLabel } from './FormLabel';
+export { FormMessage } from './FormMessage';
 
 // State Components
 export { LoadingState, SkeletonCard, SkeletonList, SkeletonTable } from './LoadingState';

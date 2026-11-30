@@ -1,8 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { requireRole } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/prisma';
 import { logger, logApiError, createErrorResponse } from '@/lib/logger';
 import { z } from 'zod';
+
+type ConsumableWithMaterial = Prisma.PrintMethodConsumableGetPayload<{
+  include: {
+    material: {
+      select: {
+        id: true;
+        name: true;
+        unit: true;
+        stock: true;
+        salePrice: true;
+        purchasePrice: true;
+        active: true;
+      };
+    };
+  };
+}>;
 
 // Validation schema for creating consumable
 const createConsumableSchema = z.object({
@@ -46,7 +63,7 @@ export async function GET(
     }
 
     // Fetch consumables
-    const consumables = await prisma.printMethodConsumable.findMany({
+    const consumables = (await prisma.printMethodConsumable.findMany({
       where: { printMethodId },
       include: {
         material: {
@@ -55,13 +72,14 @@ export async function GET(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            salePrice: true,
+            purchasePrice: true,
             active: true,
           },
         },
       },
       orderBy: { createdAt: 'desc' },
-    });
+    })) as ConsumableWithMaterial[];
 
     // Format response
     const formatted = consumables.map((c) => ({
@@ -72,7 +90,8 @@ export async function GET(
       updatedAt: c.updatedAt.toISOString(),
       material: {
         ...c.material,
-        pricePerUnit: c.material.pricePerUnit ? Number(c.material.pricePerUnit) : null,
+        salePrice: c.material.salePrice ? Number(c.material.salePrice) : null,
+        purchasePrice: c.material.purchasePrice ? Number(c.material.purchasePrice) : null,
       },
     }));
 
@@ -99,7 +118,7 @@ export async function POST(
 
     if (!validationResult.success) {
       return NextResponse.json(
-        { error: 'Validation failed', details: validationResult.error.errors },
+        { error: 'Validation failed', details: validationResult.error.issues },
         { status: 400 }
       );
     }
@@ -154,7 +173,7 @@ export async function POST(
     }
 
     // Create consumable
-    const consumable = await prisma.printMethodConsumable.create({
+    const consumable = (await prisma.printMethodConsumable.create({
       data: {
         printMethodId,
         materialId: data.materialId,
@@ -170,12 +189,13 @@ export async function POST(
             name: true,
             unit: true,
             stock: true,
-            pricePerUnit: true,
+            salePrice: true,
+            purchasePrice: true,
             active: true,
           },
         },
       },
-    });
+    })) as ConsumableWithMaterial;
 
     logger.info('API:PrintMethodConsumables', 'Consumable created', {
       id: consumable.id,
@@ -192,7 +212,8 @@ export async function POST(
       updatedAt: consumable.updatedAt.toISOString(),
       material: {
         ...consumable.material,
-        pricePerUnit: consumable.material.pricePerUnit ? Number(consumable.material.pricePerUnit) : null,
+        salePrice: consumable.material.salePrice ? Number(consumable.material.salePrice) : null,
+        purchasePrice: consumable.material.purchasePrice ? Number(consumable.material.purchasePrice) : null,
       },
     };
 

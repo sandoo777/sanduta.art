@@ -2,6 +2,7 @@ import { MaterialUnit, Prisma } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth-helpers';
 import { createErrorResponse, logApiError, logger } from '@/lib/logger';
+import { createStockMovementRecord } from '@/lib/stock-movements';
 import { calculateConsumptionCost, convertMaterialQuantity } from '@/modules/materials/pricing';
 import { prisma } from '@/lib/prisma';
 
@@ -154,8 +155,26 @@ export async function POST(
     );
     const newStock = material.stock - totalUsedInStockUnit;
 
-    const result = await prisma.$transaction([
-      prisma.materialUsage.create({
+    const result = await prisma.$transaction(async (tx) => {
+      const movementKey = `material-consumption:${id}:${jobId}:${totalUsedInStockUnit}`;
+
+      await createStockMovementRecord(
+        {
+          materialId: id,
+          direction: 'OUT',
+          type: 'MATERIAL_CONSUMPTION',
+          quantity: totalUsedInStockUnit,
+          unit: material.unit,
+          referenceType: 'production_job',
+          referenceId: jobId,
+          actorId: user.id,
+          note: 'Material consumption from admin route',
+          idempotencyKey: movementKey,
+        },
+        tx as any
+      );
+
+      const materialUsage = await tx.materialUsage.create({
         data: {
           materialId: id,
           jobId,
@@ -165,12 +184,15 @@ export async function POST(
           totalUsed: pricing.totalUsed,
           cost: new Prisma.Decimal(pricing.totalCost),
         },
-      }),
-      prisma.material.update({
+      });
+
+      const updatedMaterial = await tx.material.update({
         where: { id },
         data: { stock: newStock },
-      }),
-    ]);
+      });
+
+      return [materialUsage, updatedMaterial];
+    });
 
     const [materialUsage, updatedMaterial] = result;
 

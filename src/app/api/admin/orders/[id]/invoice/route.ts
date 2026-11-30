@@ -1,92 +1,61 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireRole } from '@/lib/auth-helpers';
+import { resolveRouteParamValue } from '@/lib/auth-middleware';
 import { generateInvoicePDF } from '@/lib/pdf/invoice-generator';
+import { buildInvoiceData } from '@/lib/invoice-data';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const { user: _user, error } = await requireRole(['ADMIN', 'MANAGER']);
   if (error) return error;
 
   try {
-    const orderId = params.id;
+    const orderId = await resolveRouteParamValue(params, 'id');
 
-    // Fetch order with all details
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
         customer: true,
-        items: {
+        orderItems: {
           include: {
-            product: true,
+            product: {
+              select: { name: true },
+            },
           },
         },
-        payment: true,
       },
     });
 
     if (!order) {
-      return NextResponse.json(
-        { error: 'Order not found' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    // Prepare invoice data
-    const invoiceData = {
-      invoiceNumber: `INV-${order.id.slice(0, 8).toUpperCase()}`,
-      date: new Date(order.createdAt).toLocaleDateString('ro-RO'),
-      dueDate: order.payment?.createdAt 
-        ? new Date(order.payment.createdAt).toLocaleDateString('ro-RO')
-        : undefined,
-
-      // Company info (configurabil din setări)
-      companyName: 'Sanduta.Art',
-      companyAddress: 'Str. Exemplu, Nr. 1',
-      companyCity: 'București',
-      companyCountry: 'România',
-      companyVAT: 'RO12345678',
-      companyPhone: '+40 123 456 789',
-      companyEmail: 'contact@sanduta.art',
-
-      // Customer info
-      customerName: order.customer.name,
-      customerEmail: order.customer.email || undefined,
-      customerPhone: order.customer.phone || undefined,
-      customerAddress: order.customer.address || undefined,
-      customerCity: order.customer.city || undefined,
-      customerCountry: order.customer.country || undefined,
-
-      // Items
-      items: order.items.map((item) => ({
-        name: item.product.name,
+    const invoiceData = buildInvoiceData({
+      id: order.id,
+      createdAt: order.createdAt,
+      customerName: order.customerName,
+      customerEmail: order.customerEmail,
+      customerPhone: order.customerPhone,
+      deliveryAddress: order.deliveryAddress,
+      city: order.city,
+      country: order.country,
+      notes: order.internalNotes,
+      totalPrice: order.totalPrice,
+      paymentMethod: order.paymentMethod ?? 'Cash on Delivery',
+      orderItems: (order.orderItems ?? []).map((item) => ({
         quantity: item.quantity,
-        price: item.unitPrice,
-        total: item.totalPrice,
+        unitPrice: item.unitPrice,
+        lineTotal: item.lineTotal,
+        product: item.product ? { name: item.product.name } : null,
       })),
+    });
 
-      // Totals
-      subtotal: order.totalAmount,
-      tax: 0, // Calculat mai jos
-      taxRate: 19, // TVA România
-      total: order.totalAmount,
-
-      // Optional
-      notes: order.notes || undefined,
-      paymentMethod: order.payment?.method || 'Cash on Delivery',
-    };
-
-    // Calculate tax (assuming prices include VAT)
-    invoiceData.subtotal = order.totalAmount / 1.19;
-    invoiceData.tax = order.totalAmount - invoiceData.subtotal;
-
-    // Generate PDF
     const pdfBuffer = await generateInvoicePDF(invoiceData);
 
-    // Return PDF with proper headers
-    return new NextResponse(pdfBuffer, {
+    return new Response(new Uint8Array(pdfBuffer), {
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="factura-${invoiceData.invoiceNumber}.pdf"`,
@@ -95,9 +64,6 @@ export async function GET(
     });
   } catch (err) {
     console.error('Error generating invoice:', err);
-    return NextResponse.json(
-      { error: 'Failed to generate invoice' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to generate invoice' }, { status: 500 });
   }
 }

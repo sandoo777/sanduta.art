@@ -9,15 +9,14 @@ export async function GET(request: NextRequest) {
     if (error) return error;
 
     const { searchParams } = new URL(request.url);
-    const period = searchParams.get('period') || '30days'; // 7days, 30days, 90days, year
-    const groupBy = searchParams.get('groupBy') || 'day'; // day, week, month
+    const period = searchParams.get('period') || '30days';
+    const groupBy = searchParams.get('groupBy') || 'day';
 
     logger.info('API:Stats', 'Fetching revenue stats', { userId: user.id, period, groupBy });
 
-    // Calculate date range
     const now = new Date();
     const startDate = new Date();
-    
+
     switch (period) {
       case '7days':
         startDate.setDate(now.getDate() - 7);
@@ -35,30 +34,30 @@ export async function GET(request: NextRequest) {
         startDate.setDate(now.getDate() - 30);
     }
 
-    // Fetch orders in date range
+    const allowedStatuses = ['IN_PRODUCTION', 'QUALITY_CHECK', 'READY_FOR_DELIVERY', 'DELIVERED'] as const;
+
     const orders = await prisma.order.findMany({
       where: {
         createdAt: {
           gte: startDate,
-          lte: now
+          lte: now,
         },
         status: {
-          in: ['CONFIRMED', 'IN_PRODUCTION', 'DELIVERED']
-        }
+          in: [...allowedStatuses],
+        },
       },
       select: {
         id: true,
-        total: true,
+        totalPrice: true,
         createdAt: true,
-        status: true
-      }
+        status: true,
+      },
     });
 
-    // Group by period
-    const revenueByPeriod: { [key: string]: number } = {};
-    const ordersByPeriod: { [key: string]: number } = {};
+    const revenueByPeriod: Record<string, number> = {};
+    const ordersByPeriod: Record<string, number> = {};
 
-    orders.forEach(order => {
+    for (const order of orders) {
       let key = '';
       const date = new Date(order.createdAt);
 
@@ -66,31 +65,36 @@ export async function GET(request: NextRequest) {
         case 'day':
           key = date.toISOString().split('T')[0];
           break;
-        case 'week':
+        case 'week': {
           const weekStart = new Date(date);
           weekStart.setDate(date.getDate() - date.getDay());
           key = weekStart.toISOString().split('T')[0];
           break;
+        }
         case 'month':
           key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
           break;
+        default:
+          key = date.toISOString().split('T')[0];
+          break;
       }
 
-      revenueByPeriod[key] = (revenueByPeriod[key] || 0) + order.total;
+      const revenueValue = Number(order.totalPrice ?? 0);
+      revenueByPeriod[key] = (revenueByPeriod[key] || 0) + revenueValue;
       ordersByPeriod[key] = (ordersByPeriod[key] || 0) + 1;
-    });
+    }
 
-    // Calculate totals and averages
-    const totalRevenue = orders.reduce((sum, order) => sum + order.total, 0);
+    const totalRevenue = orders.reduce((sum, order) => sum + Number(order.totalPrice ?? 0), 0);
     const totalOrders = orders.length;
     const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
 
-    // Format response
-    const chartData = Object.keys(revenueByPeriod).sort().map(key => ({
-      period: key,
-      revenue: revenueByPeriod[key],
-      orders: ordersByPeriod[key]
-    }));
+    const chartData = Object.keys(revenueByPeriod)
+      .sort()
+      .map((key) => ({
+        period: key,
+        revenue: revenueByPeriod[key],
+        orders: ordersByPeriod[key],
+      }));
 
     return NextResponse.json({
       summary: {
@@ -99,12 +103,13 @@ export async function GET(request: NextRequest) {
         averageOrderValue,
         period,
         startDate,
-        endDate: now
+        endDate: now,
       },
-      chartData
+      chartData,
     });
   } catch (error) {
     logApiError('API:Stats', error);
     return createErrorResponse('Failed to fetch revenue stats', 500);
   }
 }
+

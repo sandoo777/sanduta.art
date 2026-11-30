@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
         discount: totals.discount || 0,
         vat: totals.vat,
         shippingCost: totals.shipping,
-        notes: `Delivery: ${deliveryMethod.estimatedDays} | Payment: ${paymentMethod.type}`,
+        internalNotes: `Delivery: ${deliveryMethod.estimatedDays} | Payment: ${paymentMethod.type}`,
       },
     });
 
@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
     // Pregătire date pentru email
     const emailData: OrderEmailData = {
       orderId: order.id,
-      orderNumber: order.orderNumber,
+      orderNumber: order.orderNumber ?? order.id,
       customerName: order.customerName,
       customerEmail: order.customerEmail,
       customerPhone: order.customerPhone || '',

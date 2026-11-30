@@ -55,7 +55,7 @@ export default function AdminPagesPage() {
         },
       ];
       setPages(mockPages);
-    } catch (_error) {
+    } catch (error) {
       console.error('Error fetching pages:', error);
     } finally {
       setLoading(false);

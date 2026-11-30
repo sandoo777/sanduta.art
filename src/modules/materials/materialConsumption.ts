@@ -14,9 +14,11 @@ export interface MaterialForConsumption {
   consumptionType: "AREA_BASED" | "DIRECT";
   unit: string; // MaterialUnit value (liter, ml, gram, kg, unit, m2, meter, pcs)
   wastePercent: number;
-  pricePerSqm: number | null;
-  pricePerMeter: number | null;
-  pricePerUnit: number | null;
+  salePrice?: number | null;
+  costPerUnit?: number | null;
+  pricePerSqm?: number | null;
+  pricePerMeter?: number | null;
+  pricePerUnit?: number | null;
   stock: number;
 }
 
@@ -57,16 +59,18 @@ export class MaterialConsumptionError extends Error {
  */
 function resolveUsageUnit(material: MaterialForConsumption): MaterialUnit {
   if (material.consumptionType === "DIRECT") {
-    const unitValue = material.unit as MaterialUnit;
-    if (Object.values(MaterialUnit).includes(unitValue)) {
-      return unitValue;
+    const unitValue = material.unit as MaterialUnit | string;
+    if (Object.values(MaterialUnit).includes(unitValue as MaterialUnit)) {
+      return unitValue as MaterialUnit;
     }
     return MaterialUnit.unit;
   }
 
-  // AREA_BASED: resolve by price fields
+  // AREA_BASED: resolve by price fields with compatibility for older data contracts.
   if (material.pricePerSqm != null) return MaterialUnit.m2;
   if (material.pricePerMeter != null) return MaterialUnit.meter;
+  if (material.salePrice != null && material.unit === String(MaterialUnit.m2)) return MaterialUnit.m2;
+  if (material.salePrice != null && material.unit === String(MaterialUnit.meter)) return MaterialUnit.meter;
   return MaterialUnit.unit;
 }
 
@@ -74,44 +78,48 @@ function resolveUsageUnit(material: MaterialForConsumption): MaterialUnit {
  * Resolves the unit price for a material given its resolved usage unit.
  */
 function resolveUnitPrice(material: MaterialForConsumption, usageUnit: MaterialUnit): number {
+  const directPrice = material.pricePerUnit ?? material.costPerUnit ?? material.salePrice ?? null;
+
   if (material.consumptionType === "DIRECT") {
-    if (material.pricePerUnit == null) {
+    if (directPrice == null) {
       throw new MaterialConsumptionError(
         `Materialul "${material.name}" nu are prețul per unitate setat`,
         400
       );
     }
-    return material.pricePerUnit;
+    return directPrice;
   }
 
   if (usageUnit === MaterialUnit.m2) {
-    if (material.pricePerSqm == null) {
+    const m2Price = material.pricePerSqm ?? material.salePrice ?? null;
+    if (m2Price == null) {
       throw new MaterialConsumptionError(
         `Materialul "${material.name}" nu are prețul per m² setat`,
         400
       );
     }
-    return material.pricePerSqm;
+    return m2Price;
   }
 
   if (usageUnit === MaterialUnit.meter) {
-    if (material.pricePerMeter == null) {
+    const meterPrice = material.pricePerMeter ?? material.salePrice ?? null;
+    if (meterPrice == null) {
       throw new MaterialConsumptionError(
         `Materialul "${material.name}" nu are prețul per metru liniar setat`,
         400
       );
     }
-    return material.pricePerMeter;
+    return meterPrice;
   }
 
   // unit / pcs and other unit types
-  if (material.pricePerUnit == null) {
+  if (directPrice == null) {
     throw new MaterialConsumptionError(
       `Materialul "${material.name}" nu are prețul per unitate setat`,
       400
     );
   }
-  return material.pricePerUnit;
+  return directPrice;
 }
 
 function resolveColorModeFactor(job: JobForConsumption, material: MaterialForConsumption): number {

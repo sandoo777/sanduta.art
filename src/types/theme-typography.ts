@@ -6,6 +6,7 @@
 export interface TypographyConfig {
   fontFamily: {
     primary: string; // Google Font name
+    heading: string; // Heading default face
     secondary?: string;
     monospace?: string;
   };

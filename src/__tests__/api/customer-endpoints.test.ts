@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+
+const wishlistPrisma = (prisma: typeof import('@/lib/prisma').prisma) => prisma as typeof prisma;
 import { GET as getWishlist, POST as addToWishlist, DELETE as removeFromWishlist } from '@/app/api/customer/wishlist/route';
 import { POST as exportReport } from '@/app/api/admin/reports/export/route';
+import { POST as exportAdvancedReport } from '@/app/api/admin/reports/export-advanced/route';
 
 // Mock auth
 vi.mock('@/lib/auth-helpers', () => ({
@@ -70,7 +73,8 @@ describe('Wishlist API', () => {
     ];
 
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.wishlistItem.findMany).mockResolvedValue(mockWishlist);
+    const wishlistClient = wishlistPrisma(prisma);
+    vi.mocked(wishlistClient.wishlistItem.findMany).mockResolvedValue(mockWishlist as never);
 
     const request = new NextRequest('http://localhost:3000/api/customer/wishlist');
     const response = await getWishlist(request);
@@ -83,14 +87,15 @@ describe('Wishlist API', () => {
 
   it('should add product to wishlist', async () => {
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.wishlistItem.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.wishlistItem.create).mockResolvedValue({
+    const wishlistClient = wishlistPrisma(prisma);
+    vi.mocked(wishlistClient.wishlistItem.findFirst).mockResolvedValue(null);
+    vi.mocked(wishlistClient.wishlistItem.create).mockResolvedValue({
       id: '1',
       userId: 'user1',
       productId: 'prod1',
       createdAt: new Date(),
       product: { id: 'prod1', name: 'Canvas' }
-    });
+    } as never);
 
     const request = new NextRequest('http://localhost:3000/api/customer/wishlist', {
       method: 'POST',
@@ -99,17 +104,18 @@ describe('Wishlist API', () => {
     const response = await addToWishlist(request);
 
     expect(response.status).toBe(201);
-    expect(prisma.wishlistItem.create).toHaveBeenCalled();
+    expect(wishlistClient.wishlistItem.create).toHaveBeenCalled();
   });
 
   it('should not add duplicate to wishlist', async () => {
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.wishlistItem.findFirst).mockResolvedValue({
+    const wishlistClient = wishlistPrisma(prisma);
+    vi.mocked(wishlistClient.wishlistItem.findFirst).mockResolvedValue({
       id: '1',
       userId: 'user1',
       productId: 'prod1',
       createdAt: new Date()
-    });
+    } as never);
 
     const request = new NextRequest('http://localhost:3000/api/customer/wishlist', {
       method: 'POST',
@@ -122,7 +128,8 @@ describe('Wishlist API', () => {
 
   it('should remove product from wishlist', async () => {
     const { prisma } = await import('@/lib/prisma');
-    vi.mocked(prisma.wishlistItem.deleteMany).mockResolvedValue({ count: 1 });
+    const wishlistClient = wishlistPrisma(prisma);
+    vi.mocked(wishlistClient.wishlistItem.deleteMany).mockResolvedValue({ count: 1 } as never);
 
     const request = new NextRequest('http://localhost:3000/api/customer/wishlist?productId=prod1', {
       method: 'DELETE'
@@ -146,7 +153,7 @@ describe('Reports Export API', () => {
         customer: { name: 'John', email: 'john@test.com' },
         items: []
       }
-    ];
+    ] as never;
 
     const { prisma } = await import('@/lib/prisma');
     vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders);
@@ -176,7 +183,7 @@ describe('Reports Export API', () => {
         category: { name: 'Canvas' },
         _count: { orderItems: 5 }
       }
-    ];
+    ] as never;
 
     const { prisma } = await import('@/lib/prisma');
     vi.mocked(prisma.product.findMany).mockResolvedValue(mockProducts);
@@ -192,6 +199,44 @@ describe('Reports Export API', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('application/json');
+  });
+
+  it('should export advanced sales report with Prisma enum statuses', async () => {
+    const mockOrders = [
+      {
+        id: '1',
+        orderNumber: 'A-1001',
+        customerName: 'John Doe',
+        customerEmail: 'john@test.com',
+        totalPrice: 149.99,
+        status: 'DELIVERED',
+        paymentStatus: 'PAID',
+        createdAt: new Date('2026-01-15'),
+        orderItems: []
+      }
+    ] as never;
+
+    const { prisma } = await import('@/lib/prisma');
+    vi.mocked(prisma.order.findMany).mockResolvedValue(mockOrders);
+
+    const request = new NextRequest('http://localhost:3000/api/admin/reports/export-advanced', {
+      method: 'POST',
+      body: JSON.stringify({
+        reportType: 'sales',
+        format: 'csv',
+        dateRange: { start: '2026-01-01', end: '2026-01-31' }
+      })
+    });
+    const response = await exportAdvancedReport(request);
+
+    expect(response.status).toBe(200);
+    expect(prisma.order.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { in: ['IN_PRODUCTION', 'READY_FOR_DELIVERY', 'DELIVERED'] }
+        })
+      })
+    );
   });
 
   it('should return 400 for invalid report type', async () => {

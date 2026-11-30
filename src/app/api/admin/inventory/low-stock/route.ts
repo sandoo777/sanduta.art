@@ -13,8 +13,8 @@ export async function GET(request: NextRequest) {
 
     logger.info('API:Inventory', 'Fetching low stock', { userId: user.id, threshold });
 
-    // Fetch products with low stock
-    const products = await prisma.product.findMany({
+    // Inventory stock is tracked on materials.
+    const materials = await prisma.material.findMany({
       where: {
         stock: {
           lte: threshold
@@ -26,11 +26,6 @@ export async function GET(request: NextRequest) {
             id: true,
             name: true
           }
-        },
-        _count: {
-          select: {
-            orderItems: true
-          }
         }
       },
       orderBy: {
@@ -39,33 +34,33 @@ export async function GET(request: NextRequest) {
     });
 
     // Calculate additional metrics
-    const enrichedProducts = products.map(product => {
-      const outOfStock = product.stock === 0;
-      const critical = product.stock > 0 && product.stock <= 5;
+    const enrichedMaterials = materials.map(material => {
+      const outOfStock = material.stock === 0;
+      const critical = material.stock > 0 && material.stock <= 5;
 
       return {
-        id: product.id,
-        name: product.name,
-        sku: product.sku,
-        stock: product.stock,
-        price: product.price,
-        category: product.category,
-        totalOrders: product._count.orderItems,
+        id: material.id,
+        name: material.name,
+        sku: material.sku,
+        stock: material.stock,
+        price: material.salePrice,
+        category: material.category,
+        totalOrders: 0,
         status: outOfStock ? 'OUT_OF_STOCK' : critical ? 'CRITICAL' : 'LOW_STOCK',
-        lastUpdated: product.updatedAt
+        lastUpdated: material.updatedAt
       };
     });
 
     // Summary statistics
     const summary = {
-      total: enrichedProducts.length,
-      outOfStock: enrichedProducts.filter(p => p.status === 'OUT_OF_STOCK').length,
-      critical: enrichedProducts.filter(p => p.status === 'CRITICAL').length,
-      lowStock: enrichedProducts.filter(p => p.status === 'LOW_STOCK').length
+      total: enrichedMaterials.length,
+      outOfStock: enrichedMaterials.filter(p => p.status === 'OUT_OF_STOCK').length,
+      critical: enrichedMaterials.filter(p => p.status === 'CRITICAL').length,
+      lowStock: enrichedMaterials.filter(p => p.status === 'LOW_STOCK').length
     };
 
     return NextResponse.json({
-      products: enrichedProducts,
+      products: enrichedMaterials,
       summary,
       threshold
     });

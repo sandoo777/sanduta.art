@@ -1,7 +1,19 @@
+import { MaterialConsumptionType, MaterialUnit, PrismaClient } from '@prisma/client';
 import { prisma } from '../src/lib/prisma';
 
 async function main() {
   console.log('🏭 Seeding complete digital print shop inventory...\n');
+
+  const defaultMaterialCategory = await prisma.materialCategory.findFirst({
+    where: { active: true },
+    orderBy: { createdAt: 'asc' },
+  }) ?? await prisma.materialCategory.create({
+    data: {
+      name: 'Default Inventory',
+      description: 'Fallback category for seeded inventory records',
+      active: true,
+    },
+  });
 
   // 1️⃣ MATERIALS - All available printing materials
   console.log('📦 Adding Materials...');
@@ -11,7 +23,7 @@ async function main() {
     {
       name: 'Hârtie Foto Lucioasă',
       sku: 'PHOTO-GLOSS-260',
-      unit: 'm²',
+      unit: 'm2',
       stock: 50,
       minStock: 10,
       costPerUnit: 25.50,
@@ -20,7 +32,7 @@ async function main() {
     {
       name: 'Hârtie Foto Mată',
       sku: 'PHOTO-MATT-260',
-      unit: 'm²',
+      unit: 'm2',
       stock: 45,
       minStock: 10,
       costPerUnit: 24.00,
@@ -31,7 +43,7 @@ async function main() {
     {
       name: 'Hârtie Offset 90g',
       sku: 'OFFSET-90',
-      unit: 'm²',
+      unit: 'm2',
       stock: 200,
       minStock: 50,
       costPerUnit: 5.50,
@@ -40,7 +52,7 @@ async function main() {
     {
       name: 'Hârtie Offset 120g',
       sku: 'OFFSET-120',
-      unit: 'm²',
+      unit: 'm2',
       stock: 150,
       minStock: 30,
       costPerUnit: 7.80,
@@ -49,7 +61,7 @@ async function main() {
     {
       name: 'Hârtie Offset 160g',
       sku: 'OFFSET-160',
-      unit: 'm²',
+      unit: 'm2',
       stock: 100,
       minStock: 20,
       costPerUnit: 10.50,
@@ -60,7 +72,7 @@ async function main() {
     {
       name: 'Carton 250g',
       sku: 'CARD-250',
-      unit: 'm²',
+      unit: 'm2',
       stock: 80,
       minStock: 15,
       costPerUnit: 15.00,
@@ -69,7 +81,7 @@ async function main() {
     {
       name: 'Carton 300g',
       sku: 'CARD-300',
-      unit: 'm²',
+      unit: 'm2',
       stock: 60,
       minStock: 10,
       costPerUnit: 18.50,
@@ -80,7 +92,7 @@ async function main() {
     {
       name: 'Autocolant PVC',
       sku: 'VINYL-PVC',
-      unit: 'm²',
+      unit: 'm2',
       stock: 40,
       minStock: 10,
       costPerUnit: 35.00,
@@ -89,7 +101,7 @@ async function main() {
     {
       name: 'Canvas',
       sku: 'CANVAS-380',
-      unit: 'm²',
+      unit: 'm2',
       stock: 30,
       minStock: 5,
       costPerUnit: 45.00,
@@ -98,7 +110,7 @@ async function main() {
     {
       name: 'Hârtie Magnetică',
       sku: 'MAGNETIC-SHEET',
-      unit: 'm²',
+      unit: 'm2',
       stock: 20,
       minStock: 5,
       costPerUnit: 55.00,
@@ -107,7 +119,7 @@ async function main() {
     {
       name: 'Hârtie Reciclabilă',
       sku: 'RECYCLED-100',
-      unit: 'm²',
+      unit: 'm2',
       stock: 70,
       minStock: 15,
       costPerUnit: 8.00,
@@ -116,7 +128,7 @@ async function main() {
     {
       name: 'Hârtie Colorată',
       sku: 'COLOR-MIX-120',
-      unit: 'm²',
+      unit: 'm2',
       stock: 50,
       minStock: 10,
       costPerUnit: 9.50,
@@ -125,7 +137,7 @@ async function main() {
     {
       name: 'Hârtie Transparentă',
       sku: 'TRANSPARENT-100',
-      unit: 'm²',
+      unit: 'm2',
       stock: 25,
       minStock: 5,
       costPerUnit: 22.00,
@@ -134,7 +146,7 @@ async function main() {
     {
       name: 'Hârtie Termică',
       sku: 'THERMAL-80',
-      unit: 'm²',
+      unit: 'm2',
       stock: 60,
       minStock: 15,
       costPerUnit: 12.00,
@@ -145,11 +157,26 @@ async function main() {
   const createdMaterials: Record<string, string> = {};
   
   for (const material of materials) {
-    const created = await prisma.material.upsert({
-      where: { sku: material.sku },
-      update: material,
-      create: material,
-    });
+    const normalizedUnit = (material.unit === 'm²' ? 'm2' : material.unit) as MaterialUnit;
+    const payload = {
+      name: material.name,
+      sku: material.sku,
+      category: { connect: { id: defaultMaterialCategory.id } },
+      unit: normalizedUnit,
+      stock: material.stock,
+      minStock: material.minStock,
+      notes: material.notes,
+      active: true,
+      consumptionType: MaterialConsumptionType.AREA_BASED,
+      salePrice: material.costPerUnit,
+      purchasePrice: material.costPerUnit,
+      wastePercent: 0,
+    };
+
+    const existing = await prisma.material.findFirst({ where: { sku: material.sku } });
+    const created = existing
+      ? await prisma.material.update({ where: { id: existing.id }, data: payload })
+      : await prisma.material.create({ data: payload });
     createdMaterials[material.sku] = created.id;
     console.log(`  ✓ ${material.name} (${material.sku})`);
   }

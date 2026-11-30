@@ -12,7 +12,7 @@ const prisma = new PrismaClient({ adapter });
 // GET /api/admin/finishing/[id] - Get single finishing operation
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -22,7 +22,7 @@ export async function GET(
     }
 
     const operation = await prisma.finishingOperation.findUnique({
-      where: { id: params.id }
+      where: { id: (await params).id }
     });
 
     if (!operation) {
@@ -50,7 +50,7 @@ export async function GET(
 // PATCH /api/admin/finishing/[id] - Update finishing operation
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -86,7 +86,7 @@ export async function PATCH(
     if (active !== undefined) updateData.active = active;
 
     const operation = await prisma.finishingOperation.update({
-      where: { id: params.id },
+      where: { id: (await params).id },
       data: updateData
     });
 
@@ -108,7 +108,7 @@ export async function PATCH(
 // DELETE /api/admin/finishing/[id] - Delete finishing operation
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{id: string}> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -118,7 +118,7 @@ export async function DELETE(
     }
 
     await prisma.finishingOperation.delete({
-      where: { id: params.id }
+      where: { id: (await params).id }
     });
 
     return NextResponse.json({ success: true });
